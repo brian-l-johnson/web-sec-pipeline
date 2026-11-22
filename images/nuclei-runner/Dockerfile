@@ -16,6 +16,10 @@ RUN addgroup -g 1000 scanner \
 
 ENV HOME=/home/scanner
 
+# Repo-maintained templates (see custom-templates/README.md). Run alongside http/.
+COPY custom-templates/ /custom-templates/
+RUN chmod -R a+r /custom-templates
+
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

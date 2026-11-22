@@ -30,7 +30,16 @@ else
     TEMPLATE_ARG="."
 fi
 
-echo "[nuclei-runner] Starting scan (templates: ${TEMPLATE_ARG})..."
+# Repo-maintained custom templates, baked in at /custom-templates. Only added
+# when at least one template exists — an empty -t dir makes nuclei error out.
+CUSTOM_TEMPLATES="${CUSTOM_TEMPLATES:-/custom-templates}"
+set -- -t "${TEMPLATE_ARG}"
+if [ -n "$(find "${CUSTOM_TEMPLATES}" \( -name '*.yaml' -o -name '*.yml' \) 2>/dev/null | head -1)" ]; then
+    set -- "$@" -t "${CUSTOM_TEMPLATES}"
+    echo "[nuclei-runner] custom templates: ${CUSTOM_TEMPLATES} ($(find "${CUSTOM_TEMPLATES}" \( -name '*.yaml' -o -name '*.yml' \) | wc -l | tr -d ' '))"
+fi
+
+echo "[nuclei-runner] Starting scan (templates: $*)..."
 
 # Nuclei exits non-zero when individual templates error (SSL, DNS, etc.)
 # even when findings were successfully written. Treat the scan as successful
@@ -38,7 +47,7 @@ echo "[nuclei-runner] Starting scan (templates: ${TEMPLATE_ARG})..."
 set +e
 nuclei \
     -u "${TARGET_URL}" \
-    -t "${TEMPLATE_ARG}" \
+    "$@" \
     -severity low,medium,high,critical \
     -json-export "${OUTPUT_DIR}/nuclei.jsonl" \
     -no-interactsh \

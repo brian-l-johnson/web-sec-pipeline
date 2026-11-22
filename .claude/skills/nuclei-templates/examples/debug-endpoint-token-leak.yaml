@@ -1,0 +1,47 @@
+id: debug-endpoint-token-leak
+
+info:
+  name: "Debug Endpoint Leaks Session Token"
+  author: "web-sec-pipeline"
+  severity: high
+  description: |
+    Two-step example. Step 1 fetches the app's config to learn the debug path;
+    step 2 requests it and matches only if it returns an internal token.
+    Shows internal extractors, req-condition-free chaining and a dsl matcher.
+  reference:
+    - https://cwe.mitre.org/data/definitions/489.html
+  classification:
+    cwe-id: CWE-489
+  metadata:
+    verified: false
+  tags: debug,exposure,custom
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/config.json"
+    extractors:
+      - type: json
+        name: debug_path
+        internal: true
+        json:
+          - ".debugPath"
+
+  - method: GET
+    path:
+      - "{{RootURL}}{{debug_path}}"
+    matchers-condition: and
+    matchers:
+      - type: regex
+        part: body
+        regex:
+          - '"session_token"\s*:\s*"[A-Za-z0-9_\-]{20,}"'
+      - type: dsl
+        dsl:
+          - "status_code == 200 && contains(to_lower(content_type), 'application/json')"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - '"session_token"\s*:\s*"([A-Za-z0-9_\-]{20,})"'

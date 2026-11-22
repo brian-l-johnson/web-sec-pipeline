@@ -1,0 +1,41 @@
+id: git-config-exposure
+
+info:
+  name: "Exposed Git Repository Config"
+  author: "web-sec-pipeline"
+  severity: medium
+  description: |
+    /.git/config is served over HTTP. That usually means the whole repository,
+    including history and any secrets ever committed, can be reconstructed.
+  reference:
+    - https://cwe.mitre.org/data/definitions/538.html
+  classification:
+    cwe-id: CWE-538
+  metadata:
+    verified: true
+  tags: exposure,git,config,custom
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/.git/config"
+    max-redirects: 0
+
+    matchers-condition: and
+    matchers:
+      - type: regex
+        part: body
+        regex:
+          - '(?m)^\[core\]'
+      - type: word
+        part: body
+        words:
+          - "repositoryformatversion"
+      - type: word
+        part: header
+        words:
+          - "text/html"
+        negative: true
+      - type: status
+        status:
+          - 200

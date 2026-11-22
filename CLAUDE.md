@@ -174,3 +174,21 @@ Proxy port: 8080. REST API port: 8090.
 ### Running the skill
 
 See `.claude/skills/zap-pentest/SKILL.md` for the full workflow.
+
+---
+
+## Nuclei Templates Skill
+
+`.claude/skills/nuclei-templates/` is for writing custom Nuclei templates (usually from a
+zap-pentest flow) and proving they work before they run anywhere. Everything goes through
+`nuclei_tool.py`: scaffold → validate → lint → replay (offline, against the recorded
+response plus control responses) → test (live, scope-checked) → install.
+
+- `install --to engagement` copies to `~/engagements/<name>/nuclei-templates/`; run those with
+  `local_runner.py nuclei <url> --custom-only` once `nuclei.custom_templates_path` is set.
+- `install --to pipeline` copies to `images/nuclei-runner/custom-templates/`. The image bakes
+  that directory in at `/custom-templates`, and `entrypoint.sh` adds it to every scan when it
+  contains any `.yaml`. Don't hand-edit that directory: install checks that the template is
+  verified, read-only and has no credentials. Rebuild the image after installing.
+
+See `.claude/skills/nuclei-templates/SKILL.md`.
