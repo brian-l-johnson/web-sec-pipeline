@@ -20,7 +20,7 @@ RUN python3 -m venv /opt/mitm-venv \
 # Smoke-test: fail the build immediately if playwright can't be imported.
 RUN python3 -c "from playwright.sync_api import sync_playwright; print('playwright ok')"
 
-COPY har_dump.py crawl.py ./
+COPY har_dump.py crawl.py scan_inputs.py ./
 
 # The Playwright base image ships with pwuser at UID/GID 1000.
 # mitmproxy writes its CA cert to $HOME/.mitmproxy on first run.

@@ -64,6 +64,23 @@ docker build -f services/web-ingestion/Dockerfile  -t web-ingestion:dev  service
 docker build -f services/web-coordinator/Dockerfile -t web-coordinator:dev services/web-coordinator/
 ```
 
+## Crawl → scanner handoff
+
+The crawler is the only stage with a logged-in browser session. After the crawl it writes
+`/data/output/<job>/crawl/scan-inputs/` (logic in `images/web-crawler/scan_inputs.py`), and the
+coordinator passes `CRAWL_DIR` (plus `SCOPE` for ZAP and `SCAN_PROFILE` for Nuclei) to the scanner jobs:
+
+- **ZAP** (`images/zap-runner/gen_plan.py`): imports the in-scope part of `capture.har`, adds
+  per-host replacer rules from `session.json` so the spider and active scan run authenticated, and
+  sets the context from `SCOPE`.
+- **Nuclei** (`images/nuclei-runner/entrypoint.sh`): for each origin in `targets.txt`, runs the http
+  templates with `-H <idx>.headers`. For active/full profiles it also runs DAST over
+  `<idx>.requests.jsonl` (recorded GET/POST requests that have parameters). Output is JSONL, made of
+  one part per run concatenated together; the coordinator parser accepts JSONL and the older JSON array format.
+- `scan-inputs/` holds live session credentials (`.headers`, `session.json` are 0600). The
+  coordinator deletes it once both scanners finish, when the crawl fails, or when the scan window
+  expires. Without it, both scanners fall back to scanning `TARGET_URL` unauthenticated.
+
 ## Docker — Tool Wrapper Images
 
 Build from the image-specific directory:

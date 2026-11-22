@@ -84,7 +84,7 @@ func NewManager(crawlerImage, zapImage, nucleiImage, namespace, pvcName string) 
 // If auth_config is provided it is stored in a k8s Secret mounted into the pod
 // rather than passed as a plain environment variable.
 func (m *Manager) CreateCrawlJob(ctx context.Context, jobID uuid.UUID, targetURL string, scope []string, authConfig json.RawMessage) error {
-	outputDir := fmt.Sprintf("/data/output/%s/crawl", jobID)
+	outputDir := crawlDir(jobID)
 	scopeJSON, _ := json.Marshal(scope)
 
 	env := []corev1.EnvVar{
@@ -221,15 +221,26 @@ func (m *Manager) Healthy() bool {
 	return err == nil
 }
 
+// crawlDir is where the crawler writes capture.har and scan-inputs/, as seen
+// from inside scan pods (the results PVC is mounted at /data).
+func crawlDir(jobID uuid.UUID) string {
+	return fmt.Sprintf("/data/output/%s/crawl", jobID)
+}
+
 // CreateZAPJob launches a ZAP active/passive scan Job.
-// Called by the orchestrator after the crawl completes (Phase 5).
-func (m *Manager) CreateZAPJob(ctx context.Context, jobID uuid.UUID, targetURL, scanProfile string) error {
+// Called by the orchestrator after the crawl completes. CRAWL_DIR lets the
+// runner import the crawl's HAR and reuse its authenticated session; SCOPE
+// sets the ZAP context so imported off-target URLs stay in scope.
+func (m *Manager) CreateZAPJob(ctx context.Context, jobID uuid.UUID, targetURL, scanProfile string, scope []string) error {
 	outputDir := fmt.Sprintf("/data/output/%s/zap", jobID)
+	scopeJSON, _ := json.Marshal(scope)
 
 	env := []corev1.EnvVar{
 		{Name: "TARGET_URL", Value: targetURL},
 		{Name: "SCAN_PROFILE", Value: scanProfile},
 		{Name: "OUTPUT_DIR", Value: outputDir},
+		{Name: "SCOPE", Value: string(scopeJSON)},
+		{Name: "CRAWL_DIR", Value: crawlDir(jobID)},
 	}
 
 	job := m.buildJob(jobID, "zap", m.zapImage, env,
@@ -251,13 +262,17 @@ func (m *Manager) CreateZAPJob(ctx context.Context, jobID uuid.UUID, targetURL, 
 }
 
 // CreateNucleiJob launches a Nuclei template scan Job.
-// Called by the orchestrator after the crawl completes (Phase 6).
-func (m *Manager) CreateNucleiJob(ctx context.Context, jobID uuid.UUID, targetURL string) error {
+// Called by the orchestrator after the crawl completes. CRAWL_DIR supplies the
+// in-scope origins, per-host session headers and recorded requests; DAST over
+// those requests only runs for active/full profiles.
+func (m *Manager) CreateNucleiJob(ctx context.Context, jobID uuid.UUID, targetURL, scanProfile string) error {
 	outputDir := fmt.Sprintf("/data/output/%s/nuclei", jobID)
 
 	env := []corev1.EnvVar{
 		{Name: "TARGET_URL", Value: targetURL},
 		{Name: "OUTPUT_DIR", Value: outputDir},
+		{Name: "SCAN_PROFILE", Value: scanProfile},
+		{Name: "CRAWL_DIR", Value: crawlDir(jobID)},
 	}
 
 	job := m.buildJob(jobID, "nuclei", m.nucleiImage, env,

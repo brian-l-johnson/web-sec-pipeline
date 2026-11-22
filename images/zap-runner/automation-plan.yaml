@@ -31,8 +31,12 @@ jobs:
     parameters:
       context: "target"
       policy: "Default Policy"
-      # Coordinator sets SCAN_PROFILE; skip active scan when it is "passive".
-      # The shell entrypoint removes this block for passive-only profiles.
+      # Stop in time to write the report: the k8s Job deadline is 60 min and
+      # spider + passive wait take up to 15. With the crawl HAR imported there
+      # are many more URLs, so an unbounded active scan would hit the deadline
+      # and the pod would die with no report at all.
+      maxScanDurationInMins: 40
+      # gen_plan.py removes this job when SCAN_PROFILE is "passive".
 
   - type: report
     name: "JSON report"

@@ -212,6 +212,7 @@ func (o *Orchestrator) OnJobFailed(jobID uuid.UUID, tool string, logs string) {
 			log.Printf("orchestrator: set job error failed (job=%s): %v", jobID, err)
 		}
 		log.Printf("orchestrator: crawl failed for job %s: %s", jobID, logs)
+		o.removeScanInputs(jobID)
 		if job, err := o.store.GetJob(ctx, jobID); err == nil {
 			o.publishEvent(func() error {
 				return o.publisher.PublishJobFailed(ctx, &queue.JobFailedMessage{
@@ -283,7 +284,7 @@ func (o *Orchestrator) launchScanners(ctx context.Context, jobID uuid.UUID) {
 			if err := o.store.UpdateJobToolStatus(ctx, jobID, "zap", "running"); err != nil {
 				log.Printf("orchestrator: set zap running (job=%s): %v", jobID, err)
 			}
-			if err := o.manager.CreateZAPJob(ctx, jobID, job.TargetURL, job.ScanProfile); err != nil {
+			if err := o.manager.CreateZAPJob(ctx, jobID, job.TargetURL, job.ScanProfile, job.Scope); err != nil {
 				log.Printf("orchestrator: create zap job failed (job=%s): %v", jobID, err)
 				_ = o.store.UpdateJobToolStatus(ctx, jobID, "zap", "failed")
 				o.checkAndCompleteJob(ctx, jobID)
@@ -296,7 +297,7 @@ func (o *Orchestrator) launchScanners(ctx context.Context, jobID uuid.UUID) {
 			if err := o.store.UpdateJobToolStatus(ctx, jobID, "nuclei", "running"); err != nil {
 				log.Printf("orchestrator: set nuclei running (job=%s): %v", jobID, err)
 			}
-			if err := o.manager.CreateNucleiJob(ctx, jobID, job.TargetURL); err != nil {
+			if err := o.manager.CreateNucleiJob(ctx, jobID, job.TargetURL, job.ScanProfile); err != nil {
 				log.Printf("orchestrator: create nuclei job failed (job=%s): %v", jobID, err)
 				_ = o.store.UpdateJobToolStatus(ctx, jobID, "nuclei", "failed")
 				o.checkAndCompleteJob(ctx, jobID)
@@ -377,6 +378,7 @@ func (o *Orchestrator) enforceWindows(ctx context.Context) {
 	for _, job := range jobs {
 		log.Printf("scheduler: scan window expired for job %s — cancelling", job.ID)
 		o.manager.CancelJob(ctx, job.ID)
+		o.removeScanInputs(job.ID)
 		if err := o.store.SetJobError(ctx, job.ID, "scan window expired"); err != nil {
 			log.Printf("scheduler: set error (job=%s): %v", job.ID, err)
 		}
@@ -509,6 +511,16 @@ func jobToolStatus(job *store.WebJob, tool string) string {
 	}
 }
 
+// removeScanInputs deletes the crawl's scan-inputs/ directory, which holds the
+// live session cookies/headers handed to ZAP and Nuclei. Once no scanner will
+// read it again there is no reason to keep credentials on the shared volume.
+func (o *Orchestrator) removeScanInputs(jobID uuid.UUID) {
+	dir := fmt.Sprintf("%s/output/%s/crawl/scan-inputs", o.dataDir, jobID)
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("orchestrator: remove scan inputs (job=%s): %v", jobID, err)
+	}
+}
+
 // checkAndCompleteJob marks the overall job complete when both ZAP and Nuclei
 // have settled (complete or failed). One scanner failing does not block the other.
 func (o *Orchestrator) checkAndCompleteJob(ctx context.Context, jobID uuid.UUID) {
@@ -522,6 +534,7 @@ func (o *Orchestrator) checkAndCompleteJob(ctx context.Context, jobID uuid.UUID)
 	nucleiDone := job.NucleiStatus == "complete" || job.NucleiStatus == "failed"
 
 	if zapDone && nucleiDone {
+		o.removeScanInputs(jobID)
 		now := time.Now().UTC().Format(time.RFC3339)
 		if job.ZAPStatus == "failed" && job.NucleiStatus == "failed" {
 			if err := o.store.SetJobError(ctx, jobID, "all scanners failed"); err != nil {

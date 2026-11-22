@@ -17,6 +17,10 @@ Environment variables:
   MAX_URLS        Max unique URLs to visit (default: 50).
   MAX_DEPTH       Max BFS depth from target_url (default: 3).
   CRAWL_TIMEOUT   Total seconds allowed for the crawl phase (default: 300).
+  MAX_DAST_REQUESTS  Max recorded requests per origin handed to nuclei DAST (default: 100).
+
+Besides capture.har, writes OUTPUT_DIR/scan-inputs/ for the ZAP and Nuclei jobs
+(see scan_inputs.py).
 """
 import json
 import logging
@@ -27,6 +31,8 @@ import subprocess
 import sys
 import time
 from urllib.parse import urljoin, urlparse
+
+import scan_inputs
 
 _playwright_import_error: str = ""
 try:
@@ -222,6 +228,23 @@ def crawl(page, target_url: str, scope: list, max_urls: int, max_depth: int, tim
     return visited
 
 
+def write_scan_inputs(har_path: str, out_dir: str, target_url: str, scope: list,
+                      cookies: list, auth_headers: dict) -> None:
+    """Derive ZAP/Nuclei inputs from the HAR. Never fails the crawl: without
+    these files the scanners fall back to scanning TARGET_URL unauthenticated."""
+    try:
+        with open(har_path, encoding="utf-8") as f:
+            har = json.load(f)
+        plan = scan_inputs.build_plan(
+            har, target_url, scope, in_scope, cookies, auth_headers,
+            max_requests_per_origin=int(os.environ.get("MAX_DAST_REQUESTS", "100")),
+        )
+        summary = scan_inputs.write_plan(plan, out_dir)
+        log.info(f"Scan inputs written to {out_dir}: {summary}")
+    except Exception as exc:
+        log.warning(f"Could not write scan inputs ({exc}) — scanners will run unauthenticated")
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -307,6 +330,7 @@ def main() -> int:
     # Playwright crawl
     # ------------------------------------------------------------------
     crawl_exit = 0
+    session_cookies: list = []
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(
@@ -341,6 +365,13 @@ def main() -> int:
             visited = crawl(page, target_url, scope, max_urls, max_depth, crawl_timeout)
             log.info(f"Crawl complete — visited {len(visited)} URL(s)")
 
+            # The session the scanners should reuse: whatever cookies the
+            # browser holds after logging in and crawling.
+            try:
+                session_cookies = context.cookies()
+            except Exception as exc:
+                log.warning(f"Could not read browser cookies: {exc}")
+
             browser.close()
 
     except Exception as exc:
@@ -362,6 +393,13 @@ def main() -> int:
     if os.path.exists(har_path):
         size_kb = os.path.getsize(har_path) // 1024
         log.info(f"HAR file written: {har_path} ({size_kb} KB)")
+        auth_headers = (
+            auth_config.get("headers", {})
+            if auth_config and auth_config.get("type") == "header"
+            else {}
+        )
+        write_scan_inputs(har_path, os.path.join(output_dir, "scan-inputs"),
+                          target_url, scope, session_cookies, auth_headers)
     else:
         log.error(f"HAR file not found at {har_path}")
         crawl_exit = 1

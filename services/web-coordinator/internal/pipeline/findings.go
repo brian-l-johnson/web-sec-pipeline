@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"log"
 	"os"
 	"regexp"
@@ -228,17 +230,51 @@ func nucleiSeverityNorm(s string) string {
 	}
 }
 
-// parseAndStoreNucleiFindings reads Nuclei's JSON array output (-json-export)
-// and inserts findings. Returns the number stored.
+// decodeNucleiResults accepts both formats nuclei-runner has produced: a JSON
+// array (-json-export, older runner images and old jobs being reparsed) and
+// JSON Lines (-jsonl -o, current runner, which concatenates one file per
+// target/pass). Empty input is zero results, not an error.
+func decodeNucleiResults(data []byte) ([]nucleiResult, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var results []nucleiResult
+		if err := json.Unmarshal(trimmed, &results); err != nil {
+			return nil, err
+		}
+		return results, nil
+	}
+	var results []nucleiResult
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	for {
+		var r nucleiResult
+		if err := dec.Decode(&r); err == io.EOF {
+			return results, nil
+		} else if err != nil {
+			return results, fmt.Errorf("result %d: %w", len(results)+1, err)
+		}
+		results = append(results, r)
+	}
+}
+
+// parseAndStoreNucleiFindings reads nuclei-runner output (JSON array or JSON
+// Lines, see decodeNucleiResults) and inserts findings. Returns the number stored.
 func (o *Orchestrator) parseAndStoreNucleiFindings(ctx context.Context, jobID uuid.UUID, reportPath string) (int, error) {
 	data, err := os.ReadFile(reportPath)
 	if err != nil {
 		return 0, fmt.Errorf("read nuclei report: %w", err)
 	}
 
-	var results []nucleiResult
-	if err := json.Unmarshal(data, &results); err != nil {
-		return 0, fmt.Errorf("parse nuclei report json: %w", err)
+	results, err := decodeNucleiResults(data)
+	if err != nil {
+		if len(results) == 0 {
+			return 0, fmt.Errorf("parse nuclei report json: %w", err)
+		}
+		// A truncated last line (pod killed mid-write) shouldn't discard the
+		// findings before it.
+		log.Printf("orchestrator: nuclei report partially parsed (job=%s, kept %d): %v", jobID, len(results), err)
 	}
 
 	count, errs := 0, 0
