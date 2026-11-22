@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/allowlist"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/store"
 )
@@ -129,9 +130,12 @@ func makeJob(status string) *store.WebJob {
 	}
 }
 
-type mockSubmitter struct{}
+type mockSubmitter struct{ err error }
 
 func (m *mockSubmitter) SubmitJob(_ context.Context, _ string, _ []string, _ json.RawMessage, _ string) (uuid.UUID, error) {
+	if m.err != nil {
+		return uuid.Nil, m.err
+	}
 	return uuid.New(), nil
 }
 
@@ -674,5 +678,44 @@ func TestIngestTools_MatchMigrationConstraint(t *testing.T) {
 	}
 	if !slices.Equal(last, IngestTools) {
 		t.Fatalf("IngestTools %v != migration constraint %v", IngestTools, last)
+	}
+}
+
+
+func TestSubmitJobHandler_AllowlistRefusalIs403(t *testing.T) {
+	l, _ := allowlist.Parse("app.example.com")
+	refusal := l.CheckScan("https://evil.example.com/", nil)
+	h := NewHandler(newMockStore(), &mockTargetStorer{}, &mockRetriggerer{}, &mockSubmitter{err: refusal},
+		&mockReparserer{}, &mockLogStreamer{}, "")
+	rec := doRequestWithBody(t, h, http.MethodPost, "/jobs", `{"target_url":"https://evil.example.com/"}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not in ALLOWED_TARGET_HOSTS") {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	h = NewHandler(newMockStore(), &mockTargetStorer{}, &mockRetriggerer{}, &mockSubmitter{err: fmt.Errorf("db down")},
+		&mockReparserer{}, &mockLogStreamer{}, "")
+	rec = doRequestWithBody(t, h, http.MethodPost, "/jobs", `{"target_url":"https://app.example.com/"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("other errors should stay 500, got %d", rec.Code)
+	}
+}
+
+func TestCreateTargetHandler_Allowlist(t *testing.T) {
+	l, _ := allowlist.Parse("app.example.com")
+	h := newTestHandler(newMockStore(), &mockRetriggerer{}).WithAllowlist(l)
+	cases := []struct {
+		body string
+		want int
+	}{
+		{`{"name":"ok","target_url":"https://app.example.com/"}`, http.StatusCreated},
+		{`{"name":"bad","target_url":"https://evil.example.com/"}`, http.StatusForbidden},
+		{`{"name":"bad scope","target_url":"https://app.example.com/","scope":["https://evil.example.com/*"]}`, http.StatusForbidden},
+		{`{"name":"manual","target_url":"https://evil.example.com/","scan_profile":"manual"}`, http.StatusCreated},
+	}
+	for _, tc := range cases {
+		rec := doRequestWithBody(t, h, http.MethodPost, "/targets", tc.body)
+		if rec.Code != tc.want {
+			t.Errorf("%s: status %d, want %d (%s)", tc.body, rec.Code, tc.want, rec.Body.String())
+		}
 	}
 }

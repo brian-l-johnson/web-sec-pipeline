@@ -84,6 +84,7 @@ func (h *Handler) HealthHandler(w http.ResponseWriter, r *http.Request) {
 // @Success      201      {object}  map[string]string   "job_id"
 // @Failure      400      {object}  map[string]string   "error"
 // @Failure      500      {object}  map[string]string   "error"
+// @Security     BearerAuth
 // @Router       /scan [post]
 func (h *Handler) ScanHandler(w http.ResponseWriter, r *http.Request) {
 	var req ScanRequest

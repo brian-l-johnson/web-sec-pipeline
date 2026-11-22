@@ -68,7 +68,15 @@ paths:
             additionalProperties:
               type: string
             type: object
+      security:
+      - BearerAuth: []
       summary: Submit a web scan
       tags:
       - ingestion
+securityDefinitions:
+  BearerAuth:
+    description: '"Bearer <token>" from API_TOKENS'
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

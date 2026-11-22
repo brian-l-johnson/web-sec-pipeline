@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/allowlist"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/store"
 )
@@ -64,6 +65,23 @@ type Handler struct {
 	logStreamer   JobLogStreamer
 	dataDir      string
 	healthChecks []func(ctx context.Context) error
+	allowed      *allowlist.List // pre-validates saved targets; the orchestrator enforces
+}
+
+// WithAllowlist makes target create/update reject hosts scans would refuse,
+// so the problem shows up when the target is saved rather than at scan time.
+func (h *Handler) WithAllowlist(l *allowlist.List) *Handler {
+	h.allowed = l
+	return h
+}
+
+// writeSubmitError maps an allowlist refusal to 403 and anything else to 500.
+func writeSubmitError(w http.ResponseWriter, what string, err error) {
+	if errors.Is(err, allowlist.ErrNotAllowed) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeError(w, http.StatusInternalServerError, what+": "+err.Error())
 }
 
 // AddHealthCheck registers a function that is called by HealthHandler. If any
@@ -300,7 +318,7 @@ func (h *Handler) SubmitJobHandler(w http.ResponseWriter, r *http.Request) {
 
 	jobID, err := h.submitter.SubmitJob(r.Context(), req.TargetURL, req.Scope, req.AuthConfig, req.ScanProfile)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "submit job: "+err.Error())
+		writeSubmitError(w, "submit job", err)
 		return
 	}
 
@@ -804,7 +822,7 @@ func (h *Handler) RetriggerHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.retriggerer.RetriggerJob(r.Context(), job); err != nil {
-		writeError(w, http.StatusInternalServerError, "retriggering job: "+err.Error())
+		writeSubmitError(w, "retriggering job", err)
 		return
 	}
 

@@ -155,6 +155,12 @@ func (h *Handler) CreateTargetHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.ScanProfile != "manual" && h.allowed != nil {
+		if err := h.allowed.CheckScan(req.TargetURL, req.Scope); err != nil {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+	}
 	if req.ScanProfile == "" {
 		req.ScanProfile = "passive"
 	}
@@ -220,6 +226,12 @@ func (h *Handler) UpdateTargetHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.ScanProfile != "manual" && h.allowed != nil {
+		if err := h.allowed.CheckScan(req.TargetURL, req.Scope); err != nil {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+	}
 	if req.ScanProfile == "" {
 		req.ScanProfile = "passive"
 	}
@@ -271,7 +283,7 @@ func (h *Handler) ScanTargetHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID, err := h.submitter.SubmitJob(r.Context(), t.TargetURL, t.Scope, t.AuthConfig, t.ScanProfile)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "submitting scan: "+err.Error())
+		writeSubmitError(w, "submitting scan", err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID.String(), "status": "accepted"})

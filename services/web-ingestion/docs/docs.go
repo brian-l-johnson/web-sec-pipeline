@@ -39,6 +39,11 @@ const docTemplate = `{
         },
         "/scan": {
             "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "description": "Validates the request and publishes it to NATS for the coordinator to pick up.",
                 "consumes": [
                     "application/json"
@@ -113,6 +118,14 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
+        }
+    },
+    "securityDefinitions": {
+        "BearerAuth": {
+            "description": "\"Bearer \u003ctoken\u003e\" from API_TOKENS",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
         }
     }
 }`

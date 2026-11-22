@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/allowlist"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/queue"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/store"
@@ -36,11 +37,24 @@ type Orchestrator struct {
 	manager   *jobs.Manager
 	dataDir   string
 	publisher EventPublisher
+	allowed   *allowlist.List // nil or empty refuses every scan
 }
 
 // NewOrchestrator creates an Orchestrator with all its dependencies.
 func NewOrchestrator(s *store.Store, m *jobs.Manager, dataDir string) *Orchestrator {
 	return &Orchestrator{store: s, manager: m, dataDir: dataDir}
+}
+
+// WithAllowlist sets the hosts scans may target. Without it every scan is refused.
+func (o *Orchestrator) WithAllowlist(l *allowlist.List) *Orchestrator {
+	o.allowed = l
+	return o
+}
+
+// checkAllowed is the single enforcement point: every path that launches a
+// crawl (NATS, API submit, target scan, schedules, retrigger) goes through it.
+func (o *Orchestrator) checkAllowed(targetURL string, scope []string) error {
+	return o.allowed.CheckScan(targetURL, scope)
 }
 
 // WithPublisher attaches an event publisher and returns the orchestrator for chaining.
@@ -129,6 +143,14 @@ func (o *Orchestrator) HandleSubmitted(ctx context.Context, msg *queue.Submitted
 			}
 		}
 		log.Printf("orchestrator: manual engagement %s registered (target=%s)", jobID, msg.TargetURL)
+		return nil
+	}
+
+	if err := o.checkAllowed(msg.TargetURL, msg.Scope); err != nil {
+		// Recorded as a failed job (and acked) rather than returned: a NATS
+		// redelivery would be refused the same way every time.
+		log.Printf("orchestrator: refusing job %s: %v", jobID, err)
+		o.failRefused(ctx, jobID, msg.TargetURL, err)
 		return nil
 	}
 
@@ -235,6 +257,12 @@ func (o *Orchestrator) OnJobFailed(jobID uuid.UUID, tool string, logs string) {
 // SubmitJob creates and immediately starts a new scan job.
 // Called directly by the web UI API endpoint (bypasses NATS).
 func (o *Orchestrator) SubmitJob(ctx context.Context, targetURL string, scope []string, authConfig json.RawMessage, scanProfile string) (uuid.UUID, error) {
+	// API callers get the refusal directly (403) instead of a failed job row.
+	if scanProfile != "manual" {
+		if err := o.checkAllowed(targetURL, scope); err != nil {
+			return uuid.Nil, err
+		}
+	}
 	jobID := uuid.New()
 	msg := &queue.SubmittedMessage{
 		JobID:       jobID.String(),
@@ -254,6 +282,9 @@ func (o *Orchestrator) SubmitJob(ctx context.Context, targetURL string, scope []
 func (o *Orchestrator) RetriggerJob(ctx context.Context, job *store.WebJob) error {
 	if job.Status == "running" {
 		return fmt.Errorf("job is already running")
+	}
+	if err := o.checkAllowed(job.TargetURL, job.Scope); err != nil {
+		return err
 	}
 	if err := o.store.ResetJobForRetrigger(ctx, job.ID); err != nil {
 		return fmt.Errorf("reset job: %w", err)
@@ -412,11 +443,37 @@ func (o *Orchestrator) submitScheduledJob(ctx context.Context, target *store.Sca
 	if err := o.store.SetJobStarted(ctx, jobID); err != nil {
 		log.Printf("scheduler: set job started (job=%s): %v", jobID, err)
 	}
+	if err := o.checkAllowed(target.TargetURL, target.Scope); err != nil {
+		// Keep the failed row so the refusal is visible in the UI; returning
+		// the ID lets the scheduler advance to the next run instead of
+		// retrying (and refusing) every minute.
+		log.Printf("scheduler: refusing scheduled job %s for '%s': %v", jobID, target.Name, err)
+		o.failRefused(ctx, jobID, target.TargetURL, err)
+		return jobID, nil
+	}
 	if err := o.manager.CreateCrawlJob(ctx, jobID, target.TargetURL, target.Scope, target.AuthConfig); err != nil {
 		_ = o.store.SetJobError(ctx, jobID, fmt.Sprintf("create crawl job: %v", err))
 		return uuid.Nil, fmt.Errorf("create crawl job: %w", err)
 	}
 	return jobID, nil
+}
+
+// failRefused marks a just-created job as failed because its target is not
+// allowed. Tool statuses are settled too so the stale-job sweep ignores it.
+func (o *Orchestrator) failRefused(ctx context.Context, jobID uuid.UUID, targetURL string, reason error) {
+	for _, tool := range []string{"crawl", "zap", "nuclei"} {
+		_ = o.store.UpdateJobToolStatus(ctx, jobID, tool, "failed")
+	}
+	msg := "refused: " + reason.Error()
+	if err := o.store.SetJobError(ctx, jobID, msg); err != nil {
+		log.Printf("orchestrator: set refused error (job=%s): %v", jobID, err)
+	}
+	o.publishEvent(func() error {
+		return o.publisher.PublishJobFailed(ctx, &queue.JobFailedMessage{
+			JobID: jobID.String(), TargetURL: targetURL,
+			FailedAt: time.Now().UTC().Format(time.RFC3339), Reason: msg,
+		})
+	})
 }
 
 // computeNextRun returns the next occurrence of cronExpr after t.

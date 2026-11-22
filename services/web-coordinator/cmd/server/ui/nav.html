@@ -37,6 +37,16 @@
   #site-nav .nav-right {
     margin-left: auto;
     font-size: 12px; color: var(--muted);
+    display: flex; align-items: center; gap: 12px;
+  }
+  #site-nav .nav-user { color: var(--text); }
+  #site-nav .nav-signout {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    font: inherit; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+  }
+  #site-nav .nav-signout:hover { color: var(--text); }
+  #site-nav .nav-authoff {
+    color: var(--red); border: 1px solid var(--red); border-radius: 6px; padding: 2px 8px;
   }
 </style>
 {{end}}
@@ -49,9 +59,32 @@
     <a href="/ui/"{{if eq .ActivePage "jobs"}} class="active"{{end}}>Jobs</a>
     <a href="/ui/targets.html"{{if eq .ActivePage "targets"}} class="active"{{end}}>Targets</a>
   </div>
-  <div class="nav-right"><span id="last-refresh"></span></div>
+  <div class="nav-right">
+    <span id="last-refresh"></span>
+    {{if .AuthOff}}<span class="nav-authoff" title="AUTH_MODE=disabled: anyone who can reach this service can use it">auth disabled</span>{{end}}
+    {{if .User}}
+    <span class="nav-user">{{.User}}</span>
+    <form method="post" action="/auth/logout" style="margin:0"><button class="nav-signout" type="submit">Sign out</button></form>
+    {{end}}
+  </div>
 </header>
 <script>
+// A 401 from any API call means the session expired: go back through sign-in
+// and return to this page afterwards. EventSource can't see status codes; the
+// log stream just stops and the next fetch() triggers this.
+(function () {
+  const origFetch = window.fetch.bind(window);
+  let redirecting = false;
+  window.fetch = async function (...args) {
+    const resp = await origFetch(...args);
+    if (resp.status === 401 && !redirecting) {
+      redirecting = true;
+      location.href = '/auth/login?next=' + encodeURIComponent(location.pathname + location.search);
+    }
+    return resp;
+  };
+})();
+
 (function () {
   const dot = document.getElementById('health-dot');
   const INTERVAL = 30_000;

@@ -5,6 +5,10 @@
 // @description     Accepts web scan submission requests and queues them for analysis.
 // @host            web-ingestion.apps.blj.wtf
 // @BasePath        /
+// @securityDefinitions.apikey  BearerAuth
+// @in                          header
+// @name                        Authorization
+// @description                 "Bearer <token>" from API_TOKENS
 
 package main
 
@@ -20,6 +24,7 @@ import (
 	httpSwagger "github.com/swaggo/http-swagger"
 
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-ingestion/internal/api"
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-ingestion/internal/auth"
 	_ "github.com/brian-l-johnson/web-sec-pipeline/services/web-ingestion/docs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-ingestion/internal/queue"
 )
@@ -38,6 +43,17 @@ func main() {
 	natsURL := getenv("NATS_URL", "nats://localhost:4222")
 	servicePort := getenv("SERVICE_PORT", "8080")
 
+	tokens, err := auth.FromEnv()
+	if err != nil {
+		slog.Error("auth config", "err", err)
+		os.Exit(1)
+	}
+	if tokens.Disabled() {
+		slog.Warn("AUTH_MODE=disabled: POST /scan accepts unauthenticated requests")
+	} else {
+		slog.Info("auth: API tokens required for POST /scan", "tokens", tokens.Count())
+	}
+
 	pub, err := queue.NewPublisher(natsURL)
 	if err != nil {
 		slog.Error("connecting to NATS", "url", natsURL, "err", err)
@@ -48,7 +64,7 @@ func main() {
 	h := api.NewHandler(pub)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /scan", h.ScanHandler)
+	mux.HandleFunc("POST /scan", tokens.Require(h.ScanHandler))
 	mux.HandleFunc("GET /health", h.HealthHandler)
 	mux.Handle("/swagger/", httpSwagger.WrapHandler)
 

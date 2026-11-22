@@ -28,7 +28,9 @@ import (
 	"github.com/pressly/goose/v3"
 	httpSwagger "github.com/swaggo/http-swagger"
 
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/allowlist"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/api"
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/auth"
 	_ "github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/docs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/pipeline"
@@ -51,6 +53,25 @@ func main() {
 	k8sNamespace  := getEnv("NAMESPACE", "web-sec-tools")
 	k8sPVCName    := getEnv("PVC_NAME", "web-sec-tools-data")
 
+	// Auth and the target allowlist are validated before anything else so a
+	// misconfigured deployment fails fast instead of serving an open API.
+	authCfg, err := auth.ConfigFromEnv()
+	if err != nil {
+		log.Fatalf("auth config: %v", err)
+	}
+	authn := auth.New(authCfg)
+	log.Printf("auth: %s", authn.Describe())
+
+	allowed, err := allowlist.Parse(os.Getenv("ALLOWED_TARGET_HOSTS"))
+	if err != nil {
+		log.Fatalf("ALLOWED_TARGET_HOSTS: %v", err)
+	}
+	if allowed.Configured() {
+		log.Printf("allowlist: scans may target %s", allowed)
+	} else {
+		log.Printf("allowlist: WARNING — ALLOWED_TARGET_HOSTS is empty, every scan will be refused")
+	}
+
 	// Run Goose migrations before connecting anything else.
 	log.Println("running database migrations...")
 	if err := runMigrations(databaseURL, migrationsDir); err != nil {
@@ -69,7 +90,7 @@ func main() {
 		log.Fatalf("create k8s job manager: %v", err)
 	}
 
-	orch := pipeline.NewOrchestrator(s, manager, dataDir)
+	orch := pipeline.NewOrchestrator(s, manager, dataDir).WithAllowlist(allowed)
 
 	// Reconcile jobs that were running when the coordinator last died.
 	log.Println("reconciling running jobs...")
@@ -128,7 +149,7 @@ func main() {
 		}
 	}()
 
-	h := api.NewHandler(s, s, orch, orch, orch, manager, dataDir)
+	h := api.NewHandler(s, s, orch, orch, orch, manager, dataDir).WithAllowlist(allowed)
 	h.AddHealthCheck(s.Ping)
 	h.AddHealthCheck(func(ctx context.Context) error {
 		if !consumer.Healthy() {
@@ -138,6 +159,7 @@ func main() {
 	})
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
+	authn.RegisterRoutes(mux)
 	mux.Handle("GET /swagger/", httpSwagger.WrapHandler)
 
 	// Parse embedded UI templates (nav.html + page HTML files).
@@ -156,11 +178,11 @@ func main() {
 	mux.HandleFunc("GET /ui/", func(w http.ResponseWriter, r *http.Request) {
 		switch strings.TrimPrefix(r.URL.Path, "/ui/") {
 		case "", "index.html":
-			renderUI(w, uiTmpl, "index.html", "jobs")
+			renderUI(w, r, uiTmpl, "index.html", "jobs")
 		case "job.html":
-			renderUI(w, uiTmpl, "job.html", "jobs")
+			renderUI(w, r, uiTmpl, "job.html", "jobs")
 		case "targets.html":
-			renderUI(w, uiTmpl, "targets.html", "targets")
+			renderUI(w, r, uiTmpl, "targets.html", "targets")
 		default:
 			staticUI.ServeHTTP(w, r)
 		}
@@ -178,7 +200,7 @@ func main() {
 	addr := fmt.Sprintf(":%s", servicePort)
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      mux,
+		Handler:      authn.Middleware(mux),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
@@ -226,12 +248,23 @@ func runMigrations(databaseURL, migrationsDir string) error {
 // uiPage is the data passed to every UI template.
 type uiPage struct {
 	ActivePage string // "jobs" | "targets"
+	User       string // signed-in user shown in the nav; "" hides the sign-out control
+	AuthOff    bool   // AUTH_MODE=disabled: show a warning badge instead
 }
 
 // renderUI executes a named template and writes it as HTML.
-func renderUI(w http.ResponseWriter, tmpl *template.Template, name, activePage string) {
+func renderUI(w http.ResponseWriter, r *http.Request, tmpl *template.Template, name, activePage string) {
+	page := uiPage{ActivePage: activePage}
+	if p := auth.PrincipalFrom(r.Context()); p != nil {
+		switch p.Kind {
+		case "user":
+			page.User = p.Name
+		case "disabled":
+			page.AuthOff = true
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.ExecuteTemplate(w, name, uiPage{ActivePage: activePage}); err != nil {
+	if err := tmpl.ExecuteTemplate(w, name, page); err != nil {
 		log.Printf("ui: render %s: %v", name, err)
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
