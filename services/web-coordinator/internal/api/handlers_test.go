@@ -26,9 +26,11 @@ import (
 // ---------------------------------------------------------------------------
 
 type mockStore struct {
-	jobs     map[uuid.UUID]*store.WebJob
-	findings map[uuid.UUID][]store.WebFinding
-	err      error
+	jobs         map[uuid.UUID]*store.WebJob
+	findings     map[uuid.UUID][]store.WebFinding
+	resolvedPrev *uuid.UUID
+	resolved     []store.WebFinding
+	err          error
 }
 
 func newMockStore() *mockStore {
@@ -87,6 +89,16 @@ func (m *mockStore) InsertFinding(_ context.Context, f store.WebFinding) error {
 	}
 	m.findings[f.JobID] = append(m.findings[f.JobID], f)
 	return nil
+}
+
+func (m *mockStore) ListResolvedFindings(_ context.Context, jobID uuid.UUID) (*uuid.UUID, []store.WebFinding, error) {
+	if m.err != nil {
+		return nil, nil, m.err
+	}
+	if m.resolvedPrev == nil {
+		return nil, nil, nil
+	}
+	return m.resolvedPrev, m.resolved, nil
 }
 
 func (m *mockStore) TriageFinding(_ context.Context, _, _ uuid.UUID, _ string) error {
@@ -717,5 +729,33 @@ func TestCreateTargetHandler_Allowlist(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("%s: status %d, want %d (%s)", tc.body, rec.Code, tc.want, rec.Body.String())
 		}
+	}
+}
+
+
+func TestResolvedFindingsHandler(t *testing.T) {
+	ms := newMockStore()
+	job := makeJob("complete")
+	ms.jobs[job.ID] = job
+	h := newTestHandler(ms, &mockRetriggerer{})
+
+	rec := doRequest(t, h, http.MethodGet, "/jobs/"+job.ID.String()+"/resolved")
+	var resp ResolvedFindingsResponse
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.PreviousJobID != "" || len(resp.Findings) != 0 {
+		t.Fatalf("no previous scan: %d %s", rec.Code, rec.Body.String())
+	}
+
+	prev := uuid.New()
+	ms.resolvedPrev = &prev
+	ms.resolved = []store.WebFinding{{ID: uuid.New(), JobID: prev, Tool: "zap", Severity: "high", Title: "Fixed", Fingerprint: "v1:abc"}}
+	rec = doRequest(t, h, http.MethodGet, "/jobs/"+job.ID.String()+"/resolved")
+	resp = ResolvedFindingsResponse{}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.PreviousJobID != prev.String() ||
+		len(resp.Findings) != 1 || resp.Findings[0].Fingerprint != "v1:abc" {
+		t.Fatalf("with previous scan: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if rec := doRequest(t, h, http.MethodGet, "/jobs/"+uuid.New().String()+"/resolved"); rec.Code != 404 {
+		t.Fatalf("unknown job: %d", rec.Code)
 	}
 }

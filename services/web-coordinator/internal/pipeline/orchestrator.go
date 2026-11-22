@@ -17,6 +17,7 @@ import (
 
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/allowlist"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/notify"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/queue"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/store"
 )
@@ -38,6 +39,13 @@ type Orchestrator struct {
 	dataDir   string
 	publisher EventPublisher
 	allowed   *allowlist.List // nil or empty refuses every scan
+	notifier  *notify.Notifier
+}
+
+// WithNotifier enables notifications for new findings and failed scans.
+func (o *Orchestrator) WithNotifier(n *notify.Notifier) *Orchestrator {
+	o.notifier = n
+	return o
 }
 
 // NewOrchestrator creates an Orchestrator with all its dependencies.
@@ -200,6 +208,7 @@ func (o *Orchestrator) OnJobComplete(jobID uuid.UUID, tool string) {
 		if _, err := o.parseAndStoreZAPFindings(ctx, jobID, reportPath); err != nil {
 			log.Printf("orchestrator: zap findings parse error (job=%s): %v", jobID, err)
 		}
+		o.annotateFindings(ctx, jobID)
 		o.checkAndCompleteJob(ctx, jobID)
 
 	case "nuclei":
@@ -207,6 +216,7 @@ func (o *Orchestrator) OnJobComplete(jobID uuid.UUID, tool string) {
 		if _, err := o.parseAndStoreNucleiFindings(ctx, jobID, reportPath); err != nil {
 			log.Printf("orchestrator: nuclei findings parse error (job=%s): %v", jobID, err)
 		}
+		o.annotateFindings(ctx, jobID)
 		o.checkAndCompleteJob(ctx, jobID)
 	}
 }
@@ -235,6 +245,7 @@ func (o *Orchestrator) OnJobFailed(jobID uuid.UUID, tool string, logs string) {
 		}
 		log.Printf("orchestrator: crawl failed for job %s: %s", jobID, logs)
 		o.removeScanInputs(jobID)
+		o.notifyFailed(jobID, errMsg)
 		if job, err := o.store.GetJob(ctx, jobID); err == nil {
 			o.publishEvent(func() error {
 				return o.publisher.PublishJobFailed(ctx, &queue.JobFailedMessage{
@@ -413,6 +424,7 @@ func (o *Orchestrator) enforceWindows(ctx context.Context) {
 		if err := o.store.SetJobError(ctx, job.ID, "scan window expired"); err != nil {
 			log.Printf("scheduler: set error (job=%s): %v", job.ID, err)
 		}
+		o.notifyFailed(job.ID, "scan window expired before the scan finished")
 	}
 }
 
@@ -468,6 +480,7 @@ func (o *Orchestrator) failRefused(ctx context.Context, jobID uuid.UUID, targetU
 	if err := o.store.SetJobError(ctx, jobID, msg); err != nil {
 		log.Printf("orchestrator: set refused error (job=%s): %v", jobID, err)
 	}
+	o.notifyFailed(jobID, msg)
 	o.publishEvent(func() error {
 		return o.publisher.PublishJobFailed(ctx, &queue.JobFailedMessage{
 			JobID: jobID.String(), TargetURL: targetURL,
@@ -549,6 +562,8 @@ func (o *Orchestrator) ReparseFindings(ctx context.Context, jobID uuid.UUID) (in
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("orchestrator: reparse nuclei findings failed (job=%s): %v", jobID, err)
 	}
+	// Re-inserted rows lost their triage; carried-over decisions come back here.
+	o.annotateFindings(ctx, jobID)
 
 	log.Printf("orchestrator: reparsed findings for job %s (zap=%d nuclei=%d)", jobID, zapCount, nucleiCount)
 	return zapCount, nucleiCount, nil
@@ -597,6 +612,7 @@ func (o *Orchestrator) checkAndCompleteJob(ctx context.Context, jobID uuid.UUID)
 			if err := o.store.SetJobError(ctx, jobID, "all scanners failed"); err != nil {
 				log.Printf("orchestrator: set job error (all scanners failed) (job=%s): %v", jobID, err)
 			} else {
+				o.notifyFailed(jobID, "ZAP and Nuclei both failed")
 				log.Printf("orchestrator: job %s failed — both ZAP and Nuclei errored", jobID)
 				o.publishEvent(func() error {
 					return o.publisher.PublishJobFailed(ctx, &queue.JobFailedMessage{
@@ -611,6 +627,7 @@ func (o *Orchestrator) checkAndCompleteJob(ctx context.Context, jobID uuid.UUID)
 			if err := o.store.SetJobCompleted(ctx, jobID); err != nil {
 				log.Printf("orchestrator: set job completed failed (job=%s): %v", jobID, err)
 			} else {
+				o.notifyNewFindings(jobID, job.TargetURL)
 				log.Printf("orchestrator: job %s complete (zap=%s nuclei=%s)", jobID, job.ZAPStatus, job.NucleiStatus)
 				o.publishEvent(func() error {
 					return o.publisher.PublishJobCompleted(ctx, &queue.JobCompletedMessage{

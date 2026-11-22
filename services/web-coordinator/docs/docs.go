@@ -492,6 +492,53 @@ const docTemplate = `{
                 }
             }
         },
+        "/jobs/{id}/resolved": {
+            "get": {
+                "description": "Findings from the previous completed scan of the same target that this scan no longer reports. Only tools that completed in both scans are compared; false positives are excluded.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "jobs"
+                ],
+                "summary": "Findings resolved since the previous scan",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.ResolvedFindingsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/jobs/{id}/retrigger": {
             "post": {
                 "description": "Resets a failed or complete job and re-runs the full scan pipeline.",
@@ -568,8 +615,20 @@ const docTemplate = `{
                 "evidence": {
                     "type": "string"
                 },
+                "fingerprint": {
+                    "description": "same issue across scans of a target",
+                    "type": "string"
+                },
+                "first_seen_at": {
+                    "description": "first scan that reported it",
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
+                },
+                "is_new": {
+                    "description": "not seen in an earlier scan of the target",
+                    "type": "boolean"
                 },
                 "job_id": {
                     "type": "string"
@@ -624,6 +683,10 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "medium": {
+                    "type": "integer"
+                },
+                "new": {
+                    "description": "first seen in this scan of the target",
                     "type": "integer"
                 },
                 "total": {
@@ -700,6 +763,24 @@ const docTemplate = `{
                 },
                 "zap_findings": {
                     "type": "integer"
+                }
+            }
+        },
+        "api.ResolvedFindingsResponse": {
+            "type": "object",
+            "properties": {
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.FindingResponse"
+                    }
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "previous_job_id": {
+                    "description": "empty: no earlier completed scan",
+                    "type": "string"
                 }
             }
         },

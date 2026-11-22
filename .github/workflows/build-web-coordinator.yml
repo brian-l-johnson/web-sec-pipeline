@@ -15,6 +15,20 @@ jobs:
       contents: read
       packages: write
 
+    # Throwaway database for the store integration tests (TEST_DATABASE_URL);
+    # same major version as production.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: websec
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d websec"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,6 +48,8 @@ jobs:
 
       - name: Run tests
         working-directory: services/web-coordinator
+        env:
+          TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/websec?sslmode=disable
         run: go test ./...
 
       - name: Log in to ghcr.io

@@ -10,8 +10,17 @@ definitions:
         type: object
       evidence:
         type: string
+      fingerprint:
+        description: same issue across scans of a target
+        type: string
+      first_seen_at:
+        description: first scan that reported it
+        type: string
       id:
         type: string
+      is_new:
+        description: not seen in an earlier scan of the target
+        type: boolean
       job_id:
         type: string
       severity:
@@ -47,6 +56,9 @@ definitions:
       low:
         type: integer
       medium:
+        type: integer
+      new:
+        description: first seen in this scan of the target
         type: integer
       total:
         type: integer
@@ -97,6 +109,18 @@ definitions:
         type: integer
       zap_findings:
         type: integer
+    type: object
+  api.ResolvedFindingsResponse:
+    properties:
+      findings:
+        items:
+          $ref: '#/definitions/api.FindingResponse'
+        type: array
+      job_id:
+        type: string
+      previous_job_id:
+        description: 'empty: no earlier completed scan'
+        type: string
     type: object
   api.submitJobRequest:
     properties:
@@ -435,6 +459,39 @@ paths:
               type: string
             type: object
       summary: Re-parse on-disk scan reports
+      tags:
+      - jobs
+  /jobs/{id}/resolved:
+    get:
+      description: Findings from the previous completed scan of the same target that
+        this scan no longer reports. Only tools that completed in both scans are compared;
+        false positives are excluded.
+      parameters:
+      - description: Job UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ResolvedFindingsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Findings resolved since the previous scan
       tags:
       - jobs
   /jobs/{id}/retrigger:

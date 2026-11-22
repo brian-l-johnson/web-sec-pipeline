@@ -371,7 +371,10 @@ function renderFindingsSummary(s) {
   if (s.medium)   parts.push(`<span style="color:var(--yellow)">${s.medium}M</span>`);
   if (s.low)      parts.push(`<span style="color:var(--green)">${s.low}L</span>`);
   if (s.info)     parts.push(`<span style="color:var(--muted)">${s.info}I</span>`);
-  return parts.join(' <span style="color:var(--border)">·</span> ');
+  const out = parts.join(' <span style="color:var(--border)">·</span> ');
+  return s.new
+    ? `${out} <span style="color:var(--accent);font-weight:600" title="First seen in this scan of the target">+${s.new} new</span>`
+    : out;
 }
 
 // ── Jobs rendering ─────────────────────────────────────────────────────────

@@ -31,6 +31,7 @@ type Storer interface {
 	InsertFinding(ctx context.Context, f store.WebFinding) error
 	TriageFinding(ctx context.Context, findingID, jobID uuid.UUID, status string) error
 	ListFindingsSummaries(ctx context.Context, jobIDs []uuid.UUID) (map[uuid.UUID]store.FindingsSummary, error)
+	ListResolvedFindings(ctx context.Context, jobID uuid.UUID) (*uuid.UUID, []store.WebFinding, error)
 	Ping(ctx context.Context) error
 }
 
@@ -102,6 +103,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /jobs", h.SubmitJobHandler)
 	mux.HandleFunc("GET /jobs/{id}", h.GetJobHandler)
 	mux.HandleFunc("GET /jobs/{id}/findings", h.ListFindingsHandler)
+	mux.HandleFunc("GET /jobs/{id}/resolved", h.ResolvedFindingsHandler)
 	mux.HandleFunc("POST /jobs/{id}/findings", h.IngestFindingHandler)
 	mux.HandleFunc("PATCH /jobs/{id}/findings/{findingId}", h.TriageHandler)
 	mux.HandleFunc("GET /jobs/{id}/artifacts/{tool}", h.ArtifactHandler)
@@ -141,6 +143,7 @@ type FindingsSummaryResponse struct {
 	Low      int `json:"low"`
 	Info     int `json:"info"`
 	Total    int `json:"total"`
+	New      int `json:"new"` // first seen in this scan of the target
 }
 
 // JobResponse is the JSON representation of a web_jobs row.
@@ -174,6 +177,17 @@ type FindingResponse struct {
 	TemplateID   string          `json:"template_id,omitempty"`
 	TriageStatus string          `json:"triage_status"`
 	Details      json.RawMessage `json:"details,omitempty" swaggertype:"object"`
+	Fingerprint  string          `json:"fingerprint,omitempty"`   // same issue across scans of a target
+	IsNew        bool            `json:"is_new"`                  // not seen in an earlier scan of the target
+	FirstSeenAt  *time.Time      `json:"first_seen_at,omitempty"` // first scan that reported it
+}
+
+// ResolvedFindingsResponse lists findings from the previous scan of the same
+// target that this scan no longer reports.
+type ResolvedFindingsResponse struct {
+	JobID         string            `json:"job_id"`
+	PreviousJobID string            `json:"previous_job_id,omitempty"` // empty: no earlier completed scan
+	Findings      []FindingResponse `json:"findings"`
 }
 
 // JobListResponse wraps a paginated list of jobs.
@@ -228,6 +242,9 @@ func findingToResponse(f *store.WebFinding) FindingResponse {
 		CWE:          f.CWE,
 		TriageStatus: f.TriageStatus,
 		Details:      f.Details,
+		Fingerprint:  f.Fingerprint,
+		IsNew:        f.IsNew,
+		FirstSeenAt:  f.FirstSeenAt,
 	}
 	if f.Description != nil {
 		r.Description = *f.Description
@@ -398,6 +415,7 @@ func (h *Handler) ListJobsHandler(w http.ResponseWriter, r *http.Request) {
 					Low:      s.Low,
 					Info:     s.Info,
 					Total:    s.Critical + s.High + s.Medium + s.Low + s.Info,
+					New:      s.New,
 				}
 			}
 		}
@@ -434,6 +452,46 @@ func (h *Handler) GetJobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, jobToResponse(job))
+}
+
+// ResolvedFindingsHandler handles GET /jobs/{id}/resolved.
+//
+// @Summary      Findings resolved since the previous scan
+// @Description  Findings from the previous completed scan of the same target that this scan no longer reports. Only tools that completed in both scans are compared; false positives are excluded.
+// @Tags         jobs
+// @Produce      json
+// @Param        id  path  string  true  "Job UUID"
+// @Success      200  {object}  api.ResolvedFindingsResponse
+// @Failure      400  {object}  map[string]string
+// @Failure      404  {object}  map[string]string
+// @Router       /jobs/{id}/resolved [get]
+func (h *Handler) ResolvedFindingsHandler(w http.ResponseWriter, r *http.Request) {
+	jobID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job ID")
+		return
+	}
+	if _, err := h.store.GetJob(r.Context(), jobID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "job not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "getting job: "+err.Error())
+		return
+	}
+	prev, found, err := h.store.ListResolvedFindings(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "listing resolved findings: "+err.Error())
+		return
+	}
+	resp := ResolvedFindingsResponse{JobID: jobID.String(), Findings: make([]FindingResponse, 0, len(found))}
+	if prev != nil {
+		resp.PreviousJobID = prev.String()
+	}
+	for i := range found {
+		resp.Findings = append(resp.Findings, findingToResponse(&found[i]))
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ListFindingsHandler handles GET /jobs/{id}/findings.

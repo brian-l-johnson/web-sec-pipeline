@@ -33,6 +33,7 @@ import (
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/auth"
 	_ "github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/docs"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/jobs"
+	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/notify"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/pipeline"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/queue"
 	"github.com/brian-l-johnson/web-sec-pipeline/services/web-coordinator/internal/store"
@@ -72,6 +73,13 @@ func main() {
 		log.Printf("allowlist: WARNING — ALLOWED_TARGET_HOSTS is empty, every scan will be refused")
 	}
 
+	notifyCfg, err := notify.ConfigFromEnv()
+	if err != nil {
+		log.Fatalf("notify config: %v", err)
+	}
+	notifier := notify.New(notifyCfg)
+	log.Printf("notify: %s", notifier.Describe())
+
 	// Run Goose migrations before connecting anything else.
 	log.Println("running database migrations...")
 	if err := runMigrations(databaseURL, migrationsDir); err != nil {
@@ -90,7 +98,15 @@ func main() {
 		log.Fatalf("create k8s job manager: %v", err)
 	}
 
-	orch := pipeline.NewOrchestrator(s, manager, dataDir).WithAllowlist(allowed)
+	// Fingerprint findings stored before cross-scan tracking existed (or under
+	// an older fingerprint version), so the next scan compares correctly.
+	if n, err := s.BackfillFingerprints(context.Background()); err != nil {
+		log.Printf("warn: backfill finding fingerprints: %v", err)
+	} else if n > 0 {
+		log.Printf("backfilled fingerprints for %d finding(s)", n)
+	}
+
+	orch := pipeline.NewOrchestrator(s, manager, dataDir).WithAllowlist(allowed).WithNotifier(notifier)
 
 	// Reconcile jobs that were running when the coordinator last died.
 	log.Println("reconciling running jobs...")

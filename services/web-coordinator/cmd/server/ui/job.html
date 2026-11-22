@@ -314,6 +314,17 @@
   .triage-btn.confirm:hover { color: var(--green); border-color: var(--green); }
   .triage-btn.fp:hover      { color: var(--red);   border-color: var(--red);   }
   tr.row-fp td { opacity: 0.45; }
+  .badge-new {
+    display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px;
+    font-size: 10px; font-weight: 700; letter-spacing: .4px;
+    background: rgba(96,165,250,.15); color: var(--accent);
+  }
+  .seen-since { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  #resolved-wrap { margin-top: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+  #resolved-wrap summary { cursor: pointer; padding: 10px 14px; font-size: 13px; color: var(--muted); }
+  #resolved-wrap summary b { color: var(--green); }
+  #resolved-wrap table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  #resolved-wrap td { padding: 6px 14px; border-top: 1px solid var(--border); }
 
   /* Filter row */
   tr.filter-row th { padding: 4px 10px 8px; }
@@ -543,6 +554,11 @@
                   <option value="low">Low</option>
                   <option value="info">Info</option>
                 </select>
+                <select class="filter-input" id="ff-seen" onchange="applyFindingFilters()" style="margin-top:4px" title="Compared with earlier scans of this target">
+                  <option value="">New + recurring</option>
+                  <option value="new">New this scan</option>
+                  <option value="recurring">Recurring</option>
+                </select>
               </th>
               <th><input class="filter-input" type="search" id="ff-title" placeholder="Filter title…" oninput="applyFindingFilters()"></th>
               <th><input class="filter-input" type="search" id="ff-url"   placeholder="Filter URL…"   oninput="applyFindingFilters()"></th>
@@ -564,7 +580,7 @@
               <th>
                 <select class="filter-input" id="ff-triage" onchange="applyFindingFilters()">
                   <option value="">All</option>
-                  <option value="new">New</option>
+                  <option value="new">Untriaged</option>
                   <option value="confirmed">Confirmed</option>
                   <option value="false_positive">False Positive</option>
                 </select>
@@ -574,6 +590,10 @@
           <tbody id="findings-tbody"></tbody>
         </table>
       </div>
+      <details id="resolved-wrap" style="display:none">
+        <summary></summary>
+        <table><tbody id="resolved-tbody"></tbody></table>
+      </details>
     </div>
   </div>
 
@@ -719,10 +739,33 @@ async function loadFindings() {
     if (currentView === 'tree') renderTreePanel(treeRoot);
     else if (currentView === 'cwe') renderCWEPanel(cweGroups);
     applyFindingFilters();
+    loadResolved();
   } catch (e) {
     document.getElementById('findings-tbody').innerHTML =
       `<tr><td colspan="8" class="no-findings" style="color:var(--red)">Failed to load findings: ${esc(e.message)}</td></tr>`;
   }
+}
+
+// Findings the previous completed scan of this target reported and this one
+// no longer does. Hidden when there is no previous scan or nothing resolved.
+async function loadResolved() {
+  const wrap = document.getElementById('resolved-wrap');
+  try {
+    const resp = await fetch(`/jobs/${jobId}/resolved`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const list = data.findings || [];
+    if (!data.previous_job_id || list.length === 0) { wrap.style.display = 'none'; return; }
+    wrap.querySelector('summary').innerHTML =
+      `<b>${list.length} resolved</b> since the <a href="/ui/job.html?id=${encodeURIComponent(data.previous_job_id)}" style="color:var(--accent)">previous scan</a>`;
+    document.getElementById('resolved-tbody').innerHTML = list.map(f => `<tr>
+      <td><span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span></td>
+      <td>${esc(f.title)}</td>
+      <td><span class="url-mono" title="${esc(f.url)}">${esc(f.url)}</span></td>
+      <td style="text-transform:uppercase;color:var(--muted);font-weight:700;font-size:11px">${esc(f.tool)}</td>
+    </tr>`).join('');
+    wrap.style.display = '';
+  } catch { wrap.style.display = 'none'; }
 }
 
 function applyFindingFilters() {
@@ -734,6 +777,7 @@ function applyFindingFilters() {
   const desc   = document.getElementById('ff-desc').value.toLowerCase();
   const ev     = document.getElementById('ff-ev').value.toLowerCase();
   const triage = document.getElementById('ff-triage').value;
+  const seen   = document.getElementById('ff-seen').value;
 
   const filtered = allFindings.filter(f => {
     // Tree path filter
@@ -756,6 +800,8 @@ function applyFindingFilters() {
     if (desc   && !(f.description || '').toLowerCase().includes(desc))          return false;
     if (ev     && !(f.evidence    || '').toLowerCase().includes(ev))            return false;
     if (triage && f.triage_status !== triage)                                   return false;
+    if (seen === 'new' && !f.is_new)                                            return false;
+    if (seen === 'recurring' && f.is_new)                                       return false;
     return true;
   });
 
@@ -780,7 +826,7 @@ function renderFindingRows(filtered) {
 
   tbody.innerHTML = filtered.flatMap(f => {
     const ts = f.triage_status || 'new';
-    const tsLabel = ts === 'false_positive' ? 'False Positive' : ts.charAt(0).toUpperCase() + ts.slice(1);
+    const tsLabel = ts === 'false_positive' ? 'False Positive' : ts === 'new' ? 'Untriaged' : 'Confirmed';
     const tsBadgeCls = ts === 'false_positive' ? 'triage-fp' : ts === 'confirmed' ? 'triage-confirmed' : 'triage-new';
     const rowCls = ts === 'false_positive' ? ' class="row-fp"' : '';
     const isExpanded = expandedFindings.has(f.id);
@@ -797,8 +843,10 @@ function renderFindingRows(filtered) {
       <td>
         ${hasDetails ? `<button class="expand-btn" onclick="toggleFindingDetails('${f.id}')">${isExpanded ? '▼' : '▶'}</button>` : ''}
         <span class="sev sev-${f.severity}">${f.severity}</span>
+        ${f.is_new ? '<span class="badge-new" title="Not reported by any earlier scan of this target">NEW</span>' : ''}
       </td>
-      <td>${esc(f.title)}</td>
+      <td>${esc(f.title)}${!f.is_new && f.first_seen_at
+        ? `<span class="seen-since">seen since ${esc(new Date(f.first_seen_at).toLocaleDateString())}</span>` : ''}</td>
       <td><span class="url-mono" title="${esc(f.url)}">${esc(f.url)}</span></td>
       <td style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">${esc(f.tool)}</td>
       <td>${f.cwe

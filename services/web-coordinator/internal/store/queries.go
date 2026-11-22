@@ -19,6 +19,7 @@ type FindingsSummary struct {
 	Medium   int
 	Low      int
 	Info     int
+	New      int // first seen in this job (not in an earlier scan of the target)
 }
 
 // WebJob represents a row in the web_jobs table.
@@ -57,6 +58,9 @@ type WebFinding struct {
 	CreatedAt    time.Time
 	TriageStatus string          // new, confirmed, false_positive
 	Details      json.RawMessage // tool-specific fields (JSONB)
+	Fingerprint  string          // findingid.Compute; set by InsertFinding when empty
+	FirstSeenAt  *time.Time      // first appearance for this target (AnnotateJobFindings)
+	IsNew        bool            // no earlier scan of the target had this fingerprint
 }
 
 // CreateJob inserts a new job into the database.
@@ -262,7 +266,8 @@ func (s *Store) ResetJobForRetrigger(ctx context.Context, jobID uuid.UUID) error
 			har_path      = NULL,
 			crawl_status  = 'running',
 			zap_status    = 'pending',
-			nuclei_status = 'pending'
+			nuclei_status = 'pending',
+			notified_at   = NULL
 		WHERE id = $1`,
 		jobID, now,
 	)
@@ -281,18 +286,22 @@ func (s *Store) DeleteFindingsForJob(ctx context.Context, jobID uuid.UUID) error
 	return nil
 }
 
-// InsertFinding inserts a single finding row.
+// InsertFinding inserts a single finding row, computing its fingerprint if
+// the caller did not.
 func (s *Store) InsertFinding(ctx context.Context, f WebFinding) error {
+	if f.Fingerprint == "" {
+		f.Fingerprint = fingerprintOf(f)
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO web_findings (
 			id, job_id, tool, severity, title, url,
-			description, evidence, cwe, template_id, details
+			description, evidence, cwe, template_id, details, fingerprint
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11
+			$7, $8, $9, $10, $11, $12
 		)`,
 		f.ID, f.JobID, f.Tool, f.Severity, f.Title, f.URL,
-		f.Description, f.Evidence, f.CWE, f.TemplateID, []byte(f.Details),
+		f.Description, f.Evidence, f.CWE, f.TemplateID, []byte(f.Details), f.Fingerprint,
 	)
 	if err != nil {
 		return fmt.Errorf("insert finding: %w", err)
@@ -303,9 +312,7 @@ func (s *Store) InsertFinding(ctx context.Context, f WebFinding) error {
 // ListFindings returns all findings for a given job, ordered by severity then tool.
 func (s *Store) ListFindings(ctx context.Context, jobID uuid.UUID) ([]WebFinding, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, job_id, tool, severity, title, url,
-		       description, evidence, cwe, template_id, created_at, triage_status,
-		       details
+		SELECT `+findingColumns+`
 		FROM web_findings
 		WHERE job_id = $1
 		ORDER BY
@@ -325,23 +332,7 @@ func (s *Store) ListFindings(ctx context.Context, jobID uuid.UUID) ([]WebFinding
 	}
 	defer rows.Close()
 
-	var findings []WebFinding
-	for rows.Next() {
-		var f WebFinding
-		var detailsBytes []byte
-		if err := rows.Scan(
-			&f.ID, &f.JobID, &f.Tool, &f.Severity, &f.Title, &f.URL,
-			&f.Description, &f.Evidence, &f.CWE, &f.TemplateID, &f.CreatedAt,
-			&f.TriageStatus, &detailsBytes,
-		); err != nil {
-			return nil, fmt.Errorf("scan finding: %w", err)
-		}
-		if detailsBytes != nil {
-			f.Details = json.RawMessage(detailsBytes)
-		}
-		findings = append(findings, f)
-	}
-	return findings, rows.Err()
+	return scanFindings(rows)
 }
 
 // TriageFinding updates the triage_status of a finding, validating it belongs
@@ -380,7 +371,8 @@ func (s *Store) ListFindingsSummaries(ctx context.Context, jobIDs []uuid.UUID) (
 			COUNT(*) FILTER (WHERE severity = 'high')     AS high,
 			COUNT(*) FILTER (WHERE severity = 'medium')   AS medium,
 			COUNT(*) FILTER (WHERE severity = 'low')      AS low,
-			COUNT(*) FILTER (WHERE severity = 'info')     AS info
+			COUNT(*) FILTER (WHERE severity = 'info')     AS info,
+			COUNT(*) FILTER (WHERE is_new)                AS new
 		FROM web_findings
 		WHERE job_id IN (%s)
 		  AND triage_status != 'false_positive'
@@ -397,7 +389,7 @@ func (s *Store) ListFindingsSummaries(ctx context.Context, jobIDs []uuid.UUID) (
 	for rows.Next() {
 		var jobID uuid.UUID
 		var s FindingsSummary
-		if err := rows.Scan(&jobID, &s.Critical, &s.High, &s.Medium, &s.Low, &s.Info); err != nil {
+		if err := rows.Scan(&jobID, &s.Critical, &s.High, &s.Medium, &s.Low, &s.Info, &s.New); err != nil {
 			return nil, fmt.Errorf("scan finding summary: %w", err)
 		}
 		result[jobID] = s

@@ -88,6 +88,24 @@ the Service directly is held to the same rules.
   registers the Authelia client and writes client tokens to `~/.config/web-sec-pipeline/api-tokens`.
   The skills read `COORDINATOR_TOKEN`.
 
+## Findings across scans and notifications
+
+- **Fingerprints** (`internal/findingid`): each finding gets `v1:<hash>` built from tool, rule (ZAP
+  plugin id / Nuclei template id + matcher), method, a normalized URL (host lower-cased, default
+  port, fragment and query values dropped, parameter names kept), and ZAP's parameter. Changing the
+  recipe means bumping `findingid.Version`. The startup backfill then recomputes old rows.
+- **Series**: all non-manual scans of the same target, `COALESCE(target_id::text, target_url)`.
+  After each scanner's results are stored, `AnnotateJobFindings` sets `is_new` and
+  `first_seen_at`. It also copies the latest earlier triage decision onto findings that are still
+  untriaged, so false positives stay dismissed. `GET /jobs/{id}/resolved` lists findings from the
+  previous completed scan that are gone now. Only tools that completed in both scans are compared.
+- **Notifications** (`internal/notify`): at most one per job (`web_jobs.notified_at`). One message
+  lists new findings at or above `NOTIFY_MIN_SEVERITY` (carried-over false positives excluded);
+  another reports failed, refused or window-expired scans. Sinks are `NOTIFY_NTFY_URL` (+
+  `NOTIFY_NTFY_TOKEN`) and/or `NOTIFY_WEBHOOK_URL` (JSON). `PUBLIC_URL` is used for links.
+- Store integration tests need `TEST_DATABASE_URL` (a throwaway Postgres; the schema is dropped). CI
+  provides one, and locally they skip without it.
+
 ## Crawl → scanner handoff
 
 The crawler is the only stage with a logged-in browser session. After the crawl it writes
