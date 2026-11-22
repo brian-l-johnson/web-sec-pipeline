@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -22,20 +23,47 @@ import (
 // ZAP report parsing
 // ---------------------------------------------------------------------------
 
+// flexString decodes a JSON string, number or null into a string. ZAP's
+// report emits ids such as cweid as strings today, but a type mismatch here
+// fails the whole report (it once silently dropped every ZAP finding), so
+// accept either.
+type flexString string
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	switch {
+	case len(b) == 0 || string(b) == "null":
+		*f = ""
+	case b[0] == '"':
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+	default:
+		var n json.Number
+		if err := json.Unmarshal(b, &n); err != nil {
+			return fmt.Errorf("expected string or number, got %s", b)
+		}
+		*f = flexString(n.String())
+	}
+	return nil
+}
+
 // zapReport is the top-level structure of ZAP's traditional-json report.
 type zapReport struct {
 	Site []struct {
 		Alerts []struct {
-			Alert      string `json:"alert"`
-			RiskDesc   string `json:"riskdesc"`   // e.g. "High (Medium)"
-			Desc       string `json:"desc"`
-			CWEID      string `json:"cweid"`      // "0" when absent; ZAP emits as a JSON string
-			Confidence string `json:"confidence"` // Low/Medium/High/Confirmed
-			Solution   string `json:"solution"`
-			Reference  string `json:"reference"`
-			OtherInfo  string `json:"otherinfo"`
-			PluginID   string `json:"pluginid"`
-			WASCID     string `json:"wascid"`
+			Alert      string     `json:"alert"`
+			RiskDesc   string     `json:"riskdesc"` // e.g. "High (Medium)"
+			Desc       string     `json:"desc"`
+			CWEID      flexString `json:"cweid"`      // "0" or "-1" when absent
+			Confidence flexString `json:"confidence"` // code: 0 false positive, 1 low .. 4 confirmed
+			Solution   string     `json:"solution"`
+			Reference  string     `json:"reference"`
+			OtherInfo  string     `json:"otherinfo"`
+			PluginID   flexString `json:"pluginid"`
+			WASCID     flexString `json:"wascid"`
 			Instances  []struct {
 				URI       string `json:"uri"`
 				Evidence  string `json:"evidence"`
@@ -48,13 +76,50 @@ type zapReport struct {
 	} `json:"site"`
 }
 
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+var (
+	htmlTagRe   = regexp.MustCompile(`<[^>]*>`)
+	htmlBreakRe = regexp.MustCompile(`(?i)</p>|<br\s*/?>|</li>|</div>`)
+	blankRunRe  = regexp.MustCompile(`\n{3,}`)
+)
 
-// cleanZAPText strips HTML tags and decodes HTML entities from ZAP text fields.
+// cleanZAPText turns ZAP's HTML text fields into plain text. Paragraph and
+// line breaks become newlines so sentences from separate <p> elements don't
+// run together.
 func cleanZAPText(s string) string {
+	s = htmlBreakRe.ReplaceAllString(s, "\n")
 	s = htmlTagRe.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimSpace(l)
+	}
+	s = blankRunRe.ReplaceAllString(strings.Join(lines, "\n"), "\n\n")
 	return strings.TrimSpace(s)
+}
+
+// zapConfidence returns a confidence label. The traditional-json report's
+// "confidence" is a code (0 false positive .. 4 confirmed); the label also
+// appears in riskdesc, e.g. "High (Medium)".
+func zapConfidence(code, riskdesc string) string {
+	switch strings.TrimSpace(code) {
+	case "0":
+		return "False Positive"
+	case "1":
+		return "Low"
+	case "2":
+		return "Medium"
+	case "3":
+		return "High"
+	case "4":
+		return "Confirmed"
+	case "":
+		if i, j := strings.Index(riskdesc, "("), strings.LastIndex(riskdesc, ")"); i >= 0 && j > i {
+			return strings.TrimSpace(riskdesc[i+1 : j])
+		}
+		return ""
+	default:
+		return strings.TrimSpace(code) // already a label in other report formats
+	}
 }
 
 // zapRiskToSeverity maps ZAP riskdesc prefixes to our severity values.
@@ -81,21 +146,32 @@ func (o *Orchestrator) parseAndStoreZAPFindings(ctx context.Context, jobID uuid.
 	if err != nil {
 		return 0, fmt.Errorf("read zap report: %w", err)
 	}
+	findings, err := zapFindings(jobID, data)
+	if err != nil {
+		return 0, err
+	}
+	return o.insertFindings(ctx, jobID, "ZAP", findings)
+}
 
+// zapFindings converts a ZAP traditional-json report into one finding per
+// alert instance.
+func zapFindings(jobID uuid.UUID, data []byte) ([]store.WebFinding, error) {
 	var report zapReport
 	if err := json.Unmarshal(data, &report); err != nil {
-		return 0, fmt.Errorf("parse zap report json: %w", err)
+		return nil, fmt.Errorf("parse zap report json: %w", err)
 	}
 
-	count, errs := 0, 0
+	var out []store.WebFinding
 	for _, site := range report.Site {
 		for _, alert := range site.Alerts {
 			severity := zapRiskToSeverity(alert.RiskDesc)
 			desc := cleanZAPText(alert.Desc)
+			pluginID := strings.TrimSpace(string(alert.PluginID))
+			wascID := strings.TrimSpace(string(alert.WASCID))
 
 			// Alert-level details shared by every instance.
 			alertDetails := map[string]any{}
-			if c := strings.TrimSpace(alert.Confidence); c != "" {
+			if c := zapConfidence(string(alert.Confidence), alert.RiskDesc); c != "" {
 				alertDetails["confidence"] = c
 			}
 			if s := cleanZAPText(alert.Solution); s != "" {
@@ -107,11 +183,11 @@ func (o *Orchestrator) parseAndStoreZAPFindings(ctx context.Context, jobID uuid.
 			if o := cleanZAPText(alert.OtherInfo); o != "" {
 				alertDetails["other_info"] = o
 			}
-			if alert.PluginID != "" && alert.PluginID != "0" {
-				alertDetails["plugin_id"] = alert.PluginID
+			if pluginID != "" && pluginID != "0" {
+				alertDetails["plugin_id"] = pluginID
 			}
-			if alert.WASCID != "" && alert.WASCID != "0" {
-				alertDetails["wasc_id"] = alert.WASCID
+			if wascID != "" && wascID != "0" {
+				alertDetails["wasc_id"] = wascID
 			}
 
 			for _, inst := range alert.Instances {
@@ -129,7 +205,7 @@ func (o *Orchestrator) parseAndStoreZAPFindings(ctx context.Context, jobID uuid.
 				if ev := strings.TrimSpace(inst.Evidence); ev != "" {
 					f.Evidence = &ev
 				}
-				if n, err := strconv.Atoi(alert.CWEID); err == nil && n > 0 {
+				if n, err := strconv.Atoi(strings.TrimSpace(string(alert.CWEID))); err == nil && n > 0 {
 					f.CWE = &n
 				}
 
@@ -148,19 +224,27 @@ func (o *Orchestrator) parseAndStoreZAPFindings(ctx context.Context, jobID uuid.
 					d["instance_other_info"] = o
 				}
 				f.Details = marshalDetails(d)
-
-				if err := o.store.InsertFinding(ctx, f); err != nil {
-					log.Printf("orchestrator: insert zap finding failed (job=%s url=%s): %v", jobID, inst.URI, err)
-					errs++
-				} else {
-					count++
-				}
+				out = append(out, f)
 			}
 		}
 	}
-	log.Printf("orchestrator: stored %d ZAP findings for job %s (%d insert errors)", count, jobID, errs)
+	return out, nil
+}
+
+// insertFindings stores findings, continuing past individual failures.
+func (o *Orchestrator) insertFindings(ctx context.Context, jobID uuid.UUID, tool string, findings []store.WebFinding) (int, error) {
+	count, errs := 0, 0
+	for _, f := range findings {
+		if err := o.store.InsertFinding(ctx, f); err != nil {
+			log.Printf("orchestrator: insert %s finding failed (job=%s url=%s): %v", tool, jobID, f.URL, err)
+			errs++
+		} else {
+			count++
+		}
+	}
+	log.Printf("orchestrator: stored %d %s findings for job %s (%d insert errors)", count, tool, jobID, errs)
 	if errs > 0 {
-		return count, fmt.Errorf("%d of %d ZAP findings failed to insert", errs, count+errs)
+		return count, fmt.Errorf("%d of %d %s findings failed to insert", errs, count+errs, tool)
 	}
 	return count, nil
 }
@@ -175,13 +259,13 @@ const maxDetailBytes = 4096 // truncate large fields (request/response) before s
 type nucleiResult struct {
 	TemplateID string `json:"template-id"`
 	Info       struct {
-		Name        string   `json:"name"`
-		Author      []string `json:"author"`
-		Tags        []string `json:"tags"`
-		Reference   []string `json:"reference"`
-		Severity    string   `json:"severity"`
-		Description string   `json:"description"`
-		Remediation string   `json:"remediation"`
+		Name           string   `json:"name"`
+		Author         []string `json:"author"`
+		Tags           []string `json:"tags"`
+		Reference      []string `json:"reference"`
+		Severity       string   `json:"severity"`
+		Description    string   `json:"description"`
+		Remediation    string   `json:"remediation"`
 		Classification struct {
 			CWEID          []string `json:"cwe-id"`
 			CVEID          []string `json:"cve-id"`
@@ -267,17 +351,26 @@ func (o *Orchestrator) parseAndStoreNucleiFindings(ctx context.Context, jobID uu
 		return 0, fmt.Errorf("read nuclei report: %w", err)
 	}
 
-	results, err := decodeNucleiResults(data)
+	findings, err := nucleiFindings(jobID, data)
 	if err != nil {
-		if len(results) == 0 {
-			return 0, fmt.Errorf("parse nuclei report json: %w", err)
+		if len(findings) == 0 {
+			return 0, err
 		}
 		// A truncated last line (pod killed mid-write) shouldn't discard the
 		// findings before it.
-		log.Printf("orchestrator: nuclei report partially parsed (job=%s, kept %d): %v", jobID, len(results), err)
+		log.Printf("orchestrator: nuclei report partially parsed (job=%s, kept %d): %v", jobID, len(findings), err)
 	}
+	return o.insertFindings(ctx, jobID, "Nuclei", findings)
+}
 
-	count, errs := 0, 0
+// nucleiFindings converts nuclei-runner output into findings, one per result.
+// On a decode error it returns the findings decoded before it, with the error.
+func nucleiFindings(jobID uuid.UUID, data []byte) ([]store.WebFinding, error) {
+	results, err := decodeNucleiResults(data)
+	if err != nil && len(results) == 0 {
+		return nil, fmt.Errorf("parse nuclei report json: %w", err)
+	}
+	out := make([]store.WebFinding, 0, len(results))
 	for _, result := range results {
 		finding := store.WebFinding{
 			ID:         uuid.New(),
@@ -286,7 +379,7 @@ func (o *Orchestrator) parseAndStoreNucleiFindings(ctx context.Context, jobID uu
 			Severity:   nucleiSeverityNorm(result.Info.Severity),
 			Title:      result.Info.Name,
 			URL:        result.MatchedAt,
-			TemplateID: &result.TemplateID,
+			TemplateID: ptr(result.TemplateID),
 			CWE:        parseCWE(result.Info.Classification.CWEID),
 		}
 		if desc := strings.TrimSpace(result.Info.Description); desc != "" {
@@ -347,18 +440,12 @@ func (o *Orchestrator) parseAndStoreNucleiFindings(ctx context.Context, jobID uu
 		}
 		finding.Details = marshalDetails(d)
 
-		if err := o.store.InsertFinding(ctx, finding); err != nil {
-			log.Printf("orchestrator: insert nuclei finding failed (job=%s url=%s): %v", jobID, result.MatchedAt, err)
-			errs++
-		} else {
-			count++
-		}
+		out = append(out, finding)
 	}
-	log.Printf("orchestrator: stored %d Nuclei findings for job %s (%d insert errors)", count, jobID, errs)
-	if errs > 0 {
-		return count, fmt.Errorf("%d of %d Nuclei findings failed to insert", errs, count+errs)
+	if err != nil {
+		return out, fmt.Errorf("parse nuclei report json: %w", err)
 	}
-	return count, nil
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -384,9 +471,16 @@ func copyMap(m map[string]any) map[string]any {
 	return out
 }
 
+// truncate cuts s to at most max bytes without splitting a UTF-8 sequence.
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
+
+func ptr[T any](v T) *T { return &v }

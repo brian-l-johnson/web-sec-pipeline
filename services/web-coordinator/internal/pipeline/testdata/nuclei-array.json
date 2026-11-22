@@ -1,0 +1,94 @@
+[
+  {
+    "template": "dast/sqli/sqli-error-based.yaml",
+    "template-url": "https://cloud.projectdiscovery.io/public/sqli-error-based",
+    "template-id": "sqli-error-based",
+    "template-path": "/home/scanner/nuclei-templates/dast/sqli/sqli-error-based.yaml",
+    "info": {
+      "name": "Error based SQL Injection",
+      "author": [
+        "geeknik",
+        "pdteam"
+      ],
+      "tags": [
+        "sqli",
+        "error",
+        "dast",
+        "vuln"
+      ],
+      "description": "Direct SQL Command Injection is a technique where an attacker creates or alters existing SQL commands to expose hidden data,\nor to override valuable ones, or even to execute dangerous system level commands on the database host.\nThis is accomplished by the application taking user input and combining it with static parameters to build an SQL query .\n",
+      "severity": "critical",
+      "metadata": {
+        "max-request": 3
+      }
+    },
+    "extractor-name": "mysql",
+    "type": "http",
+    "host": "testapp",
+    "port": "8000",
+    "scheme": "http",
+    "url": "http://testapp:8000/account?id=1",
+    "path": "/account",
+    "matched-at": "http://testapp:8000/account?id=1'",
+    "extracted-results": [
+      "SQL syntax; check the manual that corresponds to your MySQL",
+      "check the manual that corresponds to your MySQL server version"
+    ],
+    "request": "GET /account?id=1' HTTP/1.1\r\nHost: testapp:8000\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/html\r\nCookie: ***\r\nAccept-Encoding: gzip\r\n\r\n",
+    "response": "HTTP/1.0 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 136\r\nContent-Type: text/html\r\nDate: Sun, 22 Nov 2026 02:42:46 GMT\r\nServer: BaseHTTP/0.6 Python/3.11.2\r\n\r\n<html><body>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version near '1''</body></html>",
+    "ip": "172.20.0.2",
+    "timestamp": "2026-11-22T02:42:46.068793335Z",
+    "curl-command": "curl -X 'GET' -d '' -H 'Accept: text/html' -H 'Cookie: ***' -H 'User-Agent: Mozilla/5.0' 'http://testapp:8000/account?id=1'\\'''",
+    "matcher-status": true,
+    "is_fuzzing_result": true,
+    "fuzzing_method": "GET",
+    "fuzzing_parameter": "id",
+    "fuzzing_position": "query"
+  },
+  {
+    "template": "dast/sqli/sqli-error-based.yaml",
+    "template-url": "https://cloud.projectdiscovery.io/public/sqli-error-based",
+    "template-id": "sqli-error-based",
+    "template-path": "/home/scanner/nuclei-templates/dast/sqli/sqli-error-based.yaml",
+    "info": {
+      "name": "Error based SQL Injection",
+      "author": [
+        "geeknik",
+        "pdteam"
+      ],
+      "tags": [
+        "sqli",
+        "error",
+        "dast",
+        "vuln"
+      ],
+      "description": "Direct SQL Command Injection is a technique where an attacker creates or alters existing SQL commands to expose hidden data,\nor to override valuable ones, or even to execute dangerous system level commands on the database host.\nThis is accomplished by the application taking user input and combining it with static parameters to build an SQL query .\n",
+      "severity": "critical",
+      "metadata": {
+        "max-request": 3
+      }
+    },
+    "extractor-name": "mysql",
+    "type": "http",
+    "host": "testapp",
+    "port": "8000",
+    "scheme": "http",
+    "url": "http://testapp:8000/account?id=1",
+    "path": "/account",
+    "matched-at": "http://testapp:8000/account?id=1'",
+    "extracted-results": [
+      "SQL syntax; check the manual that corresponds to your MySQL",
+      "check the manual that corresponds to your MySQL server version"
+    ],
+    "request": "GET /account?id=1' HTTP/1.1\r\nHost: testapp:8000\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\r\nCookie: ***\r\nUpgrade-Insecure-Requests: 1\r\nAccept-Encoding: gzip\r\n\r\n",
+    "response": "HTTP/1.0 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 136\r\nContent-Type: text/html\r\nDate: Sun, 22 Nov 2026 02:52:46 GMT\r\nServer: BaseHTTP/0.6 Python/3.11.2\r\n\r\n<html><body>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version near '1''</body></html>",
+    "ip": "172.20.0.2",
+    "timestamp": "2026-11-22T02:52:46.548797126Z",
+    "curl-command": "curl -X 'GET' -d '' -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7' -H 'Cookie: ***' -H 'Upgrade-Insecure-Requests: 1' -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' 'http://testapp:8000/account?id=1'\\'''",
+    "matcher-status": true,
+    "is_fuzzing_result": true,
+    "fuzzing_method": "GET",
+    "fuzzing_parameter": "id",
+    "fuzzing_position": "query"
+  }
+]

@@ -254,7 +254,7 @@
     font-size: 10px; font-weight: 700; text-transform: uppercase;
     letter-spacing: .5px; color: var(--muted); min-width: 90px; flex-shrink: 0;
   }
-  .detail-text   { font-size: 12px; color: var(--text); line-height: 1.6; }
+  .detail-text   { font-size: 12px; color: var(--text); line-height: 1.6; white-space: pre-line; }
   .detail-kv     { font-size: 12px; color: var(--muted); }
   .detail-kv code {
     font-family: var(--mono); font-size: 11px; color: var(--text);
@@ -889,7 +889,7 @@ function renderDetails(f) {
   if (d.confidence) {
     rows.push(`<div class="detail-row">
       <span class="detail-label">Confidence</span>
-      <span class="sev sev-${confSev(d.confidence)}">${esc(d.confidence)}</span>
+      <span class="sev sev-${confSev(d.confidence)}">${esc(confLabel(d.confidence))}</span>
     </div>`);
   }
   if (d.method || d.param || d.attack) {
@@ -977,8 +977,12 @@ function renderDetails(f) {
   return `<div class="detail-panel">${rows.join('')}</div>`;
 }
 
+// Findings stored before the parser fix carry ZAP's numeric confidence code.
+const ZAP_CONFIDENCE = { '0': 'False Positive', '1': 'Low', '2': 'Medium', '3': 'High', '4': 'Confirmed' };
+function confLabel(c) { return ZAP_CONFIDENCE[String(c)] || c; }
+
 function confSev(c) {
-  switch ((c || '').toLowerCase()) {
+  switch ((confLabel(c) || '').toLowerCase()) {
     case 'confirmed': return 'critical';
     case 'high':      return 'high';
     case 'medium':    return 'medium';
