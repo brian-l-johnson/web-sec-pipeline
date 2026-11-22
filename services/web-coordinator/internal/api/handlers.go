@@ -40,6 +40,11 @@ type JobRetriggerer interface {
 	RetriggerJob(ctx context.Context, job *store.WebJob) error
 }
 
+// JobDeleter removes a job and everything it produced.
+type JobDeleter interface {
+	DeleteJob(ctx context.Context, job *store.WebJob) error
+}
+
 // JobSubmitter can create a new scan job directly.
 type JobSubmitter interface {
 	SubmitJob(ctx context.Context, targetURL string, scope []string, authConfig json.RawMessage, scanProfile string) (uuid.UUID, error)
@@ -67,6 +72,13 @@ type Handler struct {
 	dataDir      string
 	healthChecks []func(ctx context.Context) error
 	allowed      *allowlist.List // pre-validates saved targets; the orchestrator enforces
+	deleter      JobDeleter      // nil: DELETE /jobs/{id} answers 501
+}
+
+// WithDeleter enables DELETE /jobs/{id}.
+func (h *Handler) WithDeleter(d JobDeleter) *Handler {
+	h.deleter = d
+	return h
 }
 
 // WithAllowlist makes target create/update reject hosts scans would refuse,
@@ -102,6 +114,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /jobs", h.ListJobsHandler)
 	mux.HandleFunc("POST /jobs", h.SubmitJobHandler)
 	mux.HandleFunc("GET /jobs/{id}", h.GetJobHandler)
+	mux.HandleFunc("DELETE /jobs/{id}", h.DeleteJobHandler)
 	mux.HandleFunc("GET /jobs/{id}/findings", h.ListFindingsHandler)
 	mux.HandleFunc("GET /jobs/{id}/resolved", h.ResolvedFindingsHandler)
 	mux.HandleFunc("POST /jobs/{id}/findings", h.IngestFindingHandler)
@@ -885,4 +898,52 @@ func (h *Handler) RetriggerHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "retriggered", "job_id": jobID.String()})
+}
+
+// DeleteJobHandler handles DELETE /jobs/{id}.
+//
+// @Summary      Delete a job
+// @Description  Deletes a scan job, its findings and its output files (reports, HAR, logs). A scan that is still running is refused with 409 unless force=true, which stops its Kubernetes Jobs first. Later scans of the same target are compared without it, so findings it first saw will look new again. Cannot be undone.
+// @Tags         jobs
+// @Produce      json
+// @Param        id     path   string  true   "Job UUID"
+// @Param        force  query  bool    false  "Stop and delete a running scan"
+// @Success      200  {object}  map[string]string
+// @Failure      400  {object}  map[string]string
+// @Failure      404  {object}  map[string]string
+// @Failure      409  {object}  map[string]string
+// @Router       /jobs/{id} [delete]
+func (h *Handler) DeleteJobHandler(w http.ResponseWriter, r *http.Request) {
+	if h.deleter == nil {
+		writeError(w, http.StatusNotImplemented, "job deletion is not enabled")
+		return
+	}
+	jobID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job ID")
+		return
+	}
+	job, err := h.store.GetJob(r.Context(), jobID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "job not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "getting job: "+err.Error())
+		return
+	}
+	active := job.ScanProfile != "manual" && (job.Status == "running" || job.Status == "pending")
+	if active && r.URL.Query().Get("force") != "true" {
+		writeError(w, http.StatusConflict, "job is still running; pass force=true to stop and delete it")
+		return
+	}
+	if err := h.deleter.DeleteJob(r.Context(), job); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { // deleted concurrently
+			writeError(w, http.StatusNotFound, "job not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "deleting job: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "job_id": jobID.String()})
 }

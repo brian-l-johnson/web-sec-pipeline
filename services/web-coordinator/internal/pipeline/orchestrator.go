@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -287,6 +288,30 @@ func (o *Orchestrator) SubmitJob(ctx context.Context, targetURL string, scope []
 		return uuid.Nil, err
 	}
 	return jobID, nil
+}
+
+// DeleteJob removes a scan and everything it produced: its Kubernetes Jobs
+// (stopping any that are still running; their auth Secrets are owned by the
+// crawl Job and go with it), the job row and its findings, and its output
+// directory on the shared volume. Whether a running scan may be deleted is
+// the caller's decision.
+//
+// Deleting a job from a target's series changes what later comparisons see:
+// a finding first seen in the deleted scan will look new in the next one.
+// Triage already carried onto later scans is kept.
+func (o *Orchestrator) DeleteJob(ctx context.Context, job *store.WebJob) error {
+	if job.ScanProfile != "manual" && o.manager != nil {
+		o.manager.CancelJob(ctx, job.ID) // NotFound is ignored, so this is safe for finished jobs too
+	}
+	if err := o.store.DeleteJob(ctx, job.ID); err != nil {
+		return err
+	}
+	dir := filepath.Join(o.dataDir, "output", job.ID.String())
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("orchestrator: remove output for deleted job %s: %v", job.ID, err)
+	}
+	log.Printf("orchestrator: job %s deleted (target=%s, status=%s)", job.ID, job.TargetURL, job.Status)
+	return nil
 }
 
 // RetriggerJob resets a job and re-launches the crawl.

@@ -142,6 +142,19 @@ func makeJob(status string) *store.WebJob {
 	}
 }
 
+type mockDeleter struct {
+	deleted []uuid.UUID
+	err     error
+}
+
+func (m *mockDeleter) DeleteJob(_ context.Context, job *store.WebJob) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.deleted = append(m.deleted, job.ID)
+	return nil
+}
+
 type mockSubmitter struct{ err error }
 
 func (m *mockSubmitter) SubmitJob(_ context.Context, _ string, _ []string, _ json.RawMessage, _ string) (uuid.UUID, error) {
@@ -757,5 +770,45 @@ func TestResolvedFindingsHandler(t *testing.T) {
 
 	if rec := doRequest(t, h, http.MethodGet, "/jobs/"+uuid.New().String()+"/resolved"); rec.Code != 404 {
 		t.Fatalf("unknown job: %d", rec.Code)
+	}
+}
+
+func TestDeleteJobHandler(t *testing.T) {
+	s := newMockStore()
+	done, running, manual := makeJob("complete"), makeJob("running"), makeJob("running")
+	manual.ScanProfile = "manual"
+	for _, j := range []*store.WebJob{done, running, manual} {
+		s.jobs[j.ID] = j
+	}
+	del := &mockDeleter{}
+	h := newTestHandler(s, &mockRetriggerer{}).WithDeleter(del)
+
+	cases := []struct {
+		name, path string
+		want       int
+	}{
+		{"finished", "/jobs/" + done.ID.String(), http.StatusOK},
+		{"running refused", "/jobs/" + running.ID.String(), http.StatusConflict},
+		{"running forced", "/jobs/" + running.ID.String() + "?force=true", http.StatusOK},
+		{"manual is never 'running'", "/jobs/" + manual.ID.String(), http.StatusOK},
+		{"unknown", "/jobs/" + uuid.NewString(), http.StatusNotFound},
+		{"bad id", "/jobs/nope", http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		if rec := doRequest(t, h, http.MethodDelete, c.path); rec.Code != c.want {
+			t.Errorf("%s: got %d want %d (%s)", c.name, rec.Code, c.want, rec.Body)
+		}
+	}
+	want := []uuid.UUID{done.ID, running.ID, manual.ID}
+	if fmt.Sprint(del.deleted) != fmt.Sprint(want) {
+		t.Fatalf("deleted %v, want %v", del.deleted, want)
+	}
+
+	del.err = pgx.ErrNoRows
+	if rec := doRequest(t, h, http.MethodDelete, "/jobs/"+done.ID.String()); rec.Code != http.StatusNotFound {
+		t.Errorf("concurrent delete: %d", rec.Code)
+	}
+	if rec := doRequest(t, newTestHandler(s, &mockRetriggerer{}), http.MethodDelete, "/jobs/"+done.ID.String()); rec.Code != http.StatusNotImplemented {
+		t.Errorf("no deleter: %d", rec.Code)
 	}
 }

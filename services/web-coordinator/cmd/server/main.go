@@ -165,7 +165,7 @@ func main() {
 		}
 	}()
 
-	h := api.NewHandler(s, s, orch, orch, orch, manager, dataDir).WithAllowlist(allowed)
+	h := api.NewHandler(s, s, orch, orch, orch, manager, dataDir).WithAllowlist(allowed).WithDeleter(orch)
 	h.AddHealthCheck(s.Ping)
 	h.AddHealthCheck(func(ctx context.Context) error {
 		if !consumer.Healthy() {

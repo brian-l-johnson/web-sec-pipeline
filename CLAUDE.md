@@ -103,6 +103,10 @@ the Service directly is held to the same rules.
   lists new findings at or above `NOTIFY_MIN_SEVERITY` (carried-over false positives excluded);
   another reports failed, refused or window-expired scans. Sinks are `NOTIFY_NTFY_URL` (+
   `NOTIFY_NTFY_TOKEN`) and/or `NOTIFY_WEBHOOK_URL` (JSON). `PUBLIC_URL` is used for links.
+- **Deleting a job** (`DELETE /jobs/{id}`, the Delete button on the job page) removes the row, its
+  findings (cascade) and `/data/output/<job>/`. A running scan is refused with 409 unless
+  `?force=true`, which deletes its k8s Jobs first. Later scans of the target are then compared
+  without it, so findings it first saw count as new again.
 - Store integration tests need `TEST_DATABASE_URL` (a throwaway Postgres; the schema is dropped). CI
   provides one, and locally they skip without it.
 

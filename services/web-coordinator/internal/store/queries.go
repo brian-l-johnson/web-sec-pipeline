@@ -254,6 +254,19 @@ func (s *Store) SetHARPath(ctx context.Context, jobID uuid.UUID, harPath string)
 	return nil
 }
 
+// DeleteJob removes a job; its findings go with it (ON DELETE CASCADE).
+// Returns pgx.ErrNoRows if there was no such job.
+func (s *Store) DeleteJob(ctx context.Context, jobID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM web_jobs WHERE id = $1`, jobID)
+	if err != nil {
+		return fmt.Errorf("delete job: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
 // ResetJobForRetrigger resets a job back to running with all tool statuses pending.
 func (s *Store) ResetJobForRetrigger(ctx context.Context, jobID uuid.UUID) error {
 	now := time.Now()

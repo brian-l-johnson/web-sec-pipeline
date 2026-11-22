@@ -11,11 +11,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
@@ -278,5 +280,31 @@ func TestMigrationMarksFinishedJobsNotified(t *testing.T) {
 	}
 	if err := goose.Down(db, "../../migrations"); err != nil {
 		t.Fatalf("down: %v", err)
+	}
+}
+
+func TestDeleteJob(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	keep := newScan(t, s, "https://del.example.com/", nil, time.Now().Add(-time.Hour), "complete", "complete")
+	gone := newScan(t, s, "https://del.example.com/", nil, time.Now(), "complete", "complete")
+	keep.add("zap", "high", "Kept", "https://del.example.com/a", "1")
+	gone.add("zap", "high", "Gone", "https://del.example.com/b", "2")
+
+	if err := s.DeleteJob(ctx, gone.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetJob(ctx, gone.id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("job still there: %v", err)
+	}
+	var orphans int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM web_findings WHERE job_id = $1`, gone.id).Scan(&orphans); err != nil || orphans != 0 {
+		t.Fatalf("findings not cascaded: %d %v", orphans, err)
+	}
+	if len(keep.byTitle()) != 1 {
+		t.Fatal("other job's findings were touched")
+	}
+	if err := s.DeleteJob(ctx, gone.id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("second delete: %v", err)
 	}
 }

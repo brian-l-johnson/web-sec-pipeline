@@ -218,6 +218,52 @@ paths:
       tags:
       - jobs
   /jobs/{id}:
+    delete:
+      description: Deletes a scan job, its findings and its output files (reports,
+        HAR, logs). A scan that is still running is refused with 409 unless force=true,
+        which stops its Kubernetes Jobs first. Later scans of the same target are
+        compared without it, so findings it first saw will look new again. Cannot
+        be undone.
+      parameters:
+      - description: Job UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Stop and delete a running scan
+        in: query
+        name: force
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Delete a job
+      tags:
+      - jobs
     get:
       parameters:
       - description: Job UUID

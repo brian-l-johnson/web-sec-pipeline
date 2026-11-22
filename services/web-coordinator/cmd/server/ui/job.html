@@ -489,6 +489,7 @@
       <div class="job-actions">
         <button class="btn-ghost btn-sm" id="reparse-btn" onclick="reparse()">Reparse Findings</button>
         <button class="btn-danger btn-sm" id="retrigger-btn" onclick="retrigger()">Re-run</button>
+        <button class="btn-danger btn-sm" id="delete-btn" onclick="deleteJob()">Delete</button>
       </div>
     </div>
   </div>
@@ -1037,6 +1038,29 @@ async function reparse() {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Reparse Findings';
+  }
+}
+
+async function deleteJob() {
+  const j = jobData || {};
+  const active = j.scan_profile !== 'manual' && (j.status === 'running' || j.status === 'pending');
+  const what = j.target_url ? ` for ${j.target_url}` : '';
+  const msg = active
+    ? `This scan${what} is still running. Stop it and delete the job, its findings and its reports? This cannot be undone.`
+    : `Delete this job${what}, its findings and its reports? This cannot be undone.`;
+  if (!confirm(msg)) return;
+  const btn = document.getElementById('delete-btn');
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`/jobs/${jobId}${active ? '?force=true' : ''}`, { method: 'DELETE' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    if (pollTimer) clearInterval(pollTimer);
+    if (logSource) logSource.close();
+    location.href = '/ui/index.html';
+  } catch (e) {
+    showToast('Delete failed: ' + e.message, 'error');
+    btn.disabled = false;
   }
 }
 
