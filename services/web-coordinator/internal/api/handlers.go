@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -673,11 +674,16 @@ func (h *Handler) ReparseHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// IngestTools lists the tool values POST /jobs/{id}/findings accepts. It must
+// match the web_findings_tool_check constraint in migrations/005; a value
+// accepted here but not there fails at INSERT with a 500.
+var IngestTools = []string{"zap", "nuclei", "manual", "oidc-probe", "surfacemap", "opengrep", "trivy"}
+
 // IngestFindingHandler handles POST /jobs/{id}/findings.
 // Accepts a skill-originated finding and stores it alongside automated findings.
 //
 // @Summary      Ingest a skill finding
-// @Description  Stores a manually-discovered finding (from the zap-pentest skill) against an existing job. tool must be one of: zap, nuclei, manual.
+// @Description  Stores a manually-discovered finding (from the zap-pentest skill) against an existing job. tool must be one of: zap, nuclei, manual, oidc-probe, surfacemap, opengrep, trivy.
 // @Tags         jobs
 // @Accept       json
 // @Produce      json
@@ -717,10 +723,8 @@ func (h *Handler) IngestFindingHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	switch req.Tool {
-	case "zap", "nuclei", "manual":
-	default:
-		writeError(w, http.StatusBadRequest, "tool must be one of: zap, nuclei, manual")
+	if !slices.Contains(IngestTools, req.Tool) {
+		writeError(w, http.StatusBadRequest, "tool must be one of: "+strings.Join(IngestTools, ", "))
 		return
 	}
 	switch req.Severity {

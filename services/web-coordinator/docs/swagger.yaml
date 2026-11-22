@@ -284,6 +284,46 @@ paths:
       summary: List findings for a scan job
       tags:
       - jobs
+    post:
+      consumes:
+      - application/json
+      description: 'Stores a manually-discovered finding (from the zap-pentest skill)
+        against an existing job. tool must be one of: zap, nuclei, manual, oidc-probe,
+        surfacemap, opengrep, trivy.'
+      parameters:
+      - description: Job UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Finding
+        in: body
+        name: body
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/api.FindingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Ingest a skill finding
+      tags:
+      - jobs
   /jobs/{id}/findings/{findingId}:
     patch:
       consumes:

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -608,5 +611,68 @@ func TestReparseHandler_ReparserError(t *testing.T) {
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", rec.Code)
+	}
+}
+
+func TestIngestFindingHandler_AcceptsAllIngestTools(t *testing.T) {
+	for _, tool := range IngestTools {
+		t.Run(tool, func(t *testing.T) {
+			ms := newMockStore()
+			job := makeJob("complete")
+			ms.jobs[job.ID] = job
+			h := newTestHandler(ms, &mockRetriggerer{})
+
+			body := fmt.Sprintf(`{"tool":%q,"severity":"medium","title":"t","url":"https://a.example/"}`, tool)
+			rec := doRequestWithBody(t, h, http.MethodPost, "/jobs/"+job.ID.String()+"/findings", body)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("tool %q: status %d, body %s", tool, rec.Code, rec.Body.String())
+			}
+			if got := ms.findings[job.ID]; len(got) != 1 || got[0].Tool != tool {
+				t.Fatalf("tool %q: stored %+v", tool, got)
+			}
+		})
+	}
+}
+
+func TestIngestFindingHandler_RejectsUnknownTool(t *testing.T) {
+	ms := newMockStore()
+	job := makeJob("complete")
+	ms.jobs[job.ID] = job
+	h := newTestHandler(ms, &mockRetriggerer{})
+
+	rec := doRequestWithBody(t, h, http.MethodPost, "/jobs/"+job.ID.String()+"/findings",
+		`{"tool":"burp","severity":"medium","title":"t","url":"https://a.example/"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", rec.Code)
+	}
+	if len(ms.findings[job.ID]) != 0 {
+		t.Fatal("finding stored for unknown tool")
+	}
+}
+
+// IngestTools must stay in sync with the CHECK constraint the latest migration
+// installs on web_findings.tool, or accepted values 500 at INSERT.
+func TestIngestTools_MatchMigrationConstraint(t *testing.T) {
+	entries, err := os.ReadDir("../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`tool IN \(([^)]*)\)`)
+	var last []string
+	for _, e := range entries { // ReadDir sorts by name, so the last Up match wins
+		b, err := os.ReadFile("../../migrations/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		up := strings.SplitN(string(b), "-- +goose Down", 2)[0]
+		for _, m := range re.FindAllStringSubmatch(up, -1) {
+			last = nil
+			for _, v := range strings.Split(m[1], ",") {
+				last = append(last, strings.Trim(strings.TrimSpace(v), "'"))
+			}
+		}
+	}
+	if !slices.Equal(last, IngestTools) {
+		t.Fatalf("IngestTools %v != migration constraint %v", IngestTools, last)
 	}
 }
