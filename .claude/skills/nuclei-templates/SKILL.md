@@ -164,7 +164,13 @@ python $NT list
 `--to pipeline` it also refuses when the template:
 - isn't verified,
 - contains literal credentials,
-- or uses PUT/DELETE/PATCH (override with `--allow-state-changing`).
+- uses PUT/DELETE/PATCH (allow it by setting `metadata.allow-state-changing: true` in the
+  template, so the decision is recorded where CI can see it),
+- or has severity `info`, which the runner never executes.
+
+CI runs `nuclei_tool.py check-pipeline` on `images/nuclei-runner/custom-templates/` with the
+same rules, plus a check that each file is named `<id>.yaml`, so a hand-edited template fails
+the image build.
 
 After installing:
 - **engagement**: set `nuclei.custom_templates_path` in `engagement.yaml` to

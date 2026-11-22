@@ -6,10 +6,56 @@ on:
       - main
     paths:
       - "images/**"
+      - ".claude/skills/nuclei-templates/**"
+      - ".github/workflows/build-web-tools.yml"
+  pull_request:
+    paths:
+      - "images/nuclei-runner/**"
+      - ".claude/skills/nuclei-templates/**"
   workflow_dispatch:
 
 jobs:
+  # Custom templates run on every pipeline scan, so a broken or unsafe one must
+  # not reach the image. Same rules as `nuclei_tool.py install --to pipeline`.
+  nuclei-templates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      # Validate with the nuclei the runner image ships, not whatever is newest.
+      - name: Extract nuclei from the runner base image
+        run: |
+          base=$(awk '/^FROM/ {print $2; exit}' images/nuclei-runner/Dockerfile)
+          echo "nuclei-runner base image: $base"
+          docker create --name nuclei-src "$base" >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          docker cp nuclei-src:/usr/local/bin/nuclei "$RUNNER_TEMP/bin/nuclei"
+          docker container rm nuclei-src >/dev/null
+          echo "NUCLEI_PATH=$RUNNER_TEMP/bin/nuclei" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/bin/nuclei" -version
+
+      - name: Check pipeline custom templates
+        run: python .claude/skills/nuclei-templates/nuclei_tool.py check-pipeline images/nuclei-runner/custom-templates
+
+      - name: Validate and lint the skill's example templates
+        run: |
+          python .claude/skills/nuclei-templates/nuclei_tool.py validate .claude/skills/nuclei-templates/examples/*.yaml
+          python .claude/skills/nuclei-templates/nuclei_tool.py lint .claude/skills/nuclei-templates/examples
+
   build:
+    needs: nuclei-templates
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

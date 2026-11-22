@@ -360,7 +360,7 @@ def lint_file(path: Path) -> list:
         methods |= {str(r).lstrip().split(" ", 1)[0].upper() for r in raws}
         if methods & STATE_CHANGING:
             add("warn", f"{where}: state-changing method {sorted(methods & STATE_CHANGING)} — "
-                        "install --to pipeline will refuse without --allow-state-changing")
+                        "install --to pipeline refuses unless metadata.allow-state-changing: true")
         for hk, hv in (b.get("headers") or {}).items():
             if hk.lower() in AUTH_HEADERS and "{{" not in str(hv):
                 add("warn", f"{where}: literal {hk} header — credentials in a template leak "
@@ -604,6 +604,57 @@ def dest_dir(where: str) -> Path:
     return edir / "nuclei-templates"
 
 
+def pipeline_problems(t: dict, issues: list, stem: str, check_filename: bool = True) -> list:
+    """Rules for templates that run on every pipeline scan, beyond validate/lint.
+
+    Shared by `install --to pipeline` and `check-pipeline` (CI), so a template
+    edited by hand in custom-templates/ is held to the same rules.
+    """
+    info = t.get("info") or {}
+    meta = info.get("metadata") or {}
+    out = [f"lint: {i['msg']}" for i in issues if i["level"] == "error"]
+    if meta.get("verified") is not True:
+        out.append("metadata.verified must be true (pass replay + live test first)")
+    if any("state-changing" in i["msg"] for i in issues) and meta.get("allow-state-changing") is not True:
+        out.append("uses PUT/DELETE/PATCH and would run on every scheduled scan; if that is really "
+                   "intended, set metadata.allow-state-changing: true")
+    if any("literal" in i["msg"] for i in issues):
+        out.append("contains literal credentials; the pipeline image is shared, remove them")
+    if str(info.get("severity", "")).lower() == "info":
+        out.append("severity info never runs in the pipeline (the runner uses low+)")
+    if check_filename and t.get("id") and t["id"] != stem:
+        out.append(f"file name must be {t['id']}.yaml (what install writes)")
+    return out
+
+
+def cmd_check_pipeline(args):
+    """CI gate for images/nuclei-runner/custom-templates/."""
+    yaml = require_yaml()
+    root = Path(args.dir)
+    if not root.is_dir():
+        die(f"{root} is not a directory")
+    files = list(iter_template_files([root]))
+    res = {}
+    validated = validate_paths(files) if files else {}
+    for f in files:
+        issues = lint_file(f)
+        try:
+            t = yaml.safe_load(f.read_text())
+        except yaml.YAMLError:
+            t = None
+        problems = [] if validated[str(f)]["ok"] else ["nuclei -validate failed: " + validated[str(f)]["output"][-500:]]
+        problems += pipeline_problems(t, issues, f.stem) if isinstance(t, dict) else \
+            [f"lint: {i['msg']}" for i in issues if i["level"] == "error"]
+        res[str(f.relative_to(root))] = {"ok": not problems, "problems": problems,
+                                        "warnings": [i["msg"] for i in issues if i["level"] == "warn"]}
+    stray = sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                   if p.is_file() and p.suffix not in (".yaml", ".yml") and p.name != "README.md")
+    bad = sum(1 for v in res.values() if not v["ok"])
+    print(json.dumps({"dir": str(root), "templates": res, "stray_files": stray}, indent=2))
+    log(f"{len(res)} template(s), {bad} failing" + (f", {len(stray)} stray file(s)" if stray else ""))
+    sys.exit(1 if bad or stray else 0)
+
+
 def cmd_install(args):
     yaml = require_yaml()
     src = Path(args.template)
@@ -618,13 +669,9 @@ def cmd_install(args):
         sys.exit(1)
     t = yaml.safe_load(src.read_text())
     if args.to == "pipeline":
-        if not (t.get("info", {}).get("metadata") or {}).get("verified"):
-            die("pipeline templates must have metadata.verified: true (pass replay + live test first)")
-        if any("state-changing" in i["msg"] for i in issues) and not args.allow_state_changing:
-            die("template uses PUT/DELETE/PATCH and would run on every scheduled scan; "
-                "pass --allow-state-changing if that is really intended")
-        if any("literal" in i["msg"] for i in issues):
-            die("template contains literal credentials; the pipeline image is shared — remove them")
+        problems = pipeline_problems(t, issues, src.stem, check_filename=False)
+        if problems:
+            die("not installable into the pipeline:\n  - " + "\n  - ".join(problems))
     d = dest_dir(args.to)
     d.mkdir(parents=True, exist_ok=True)
     dst = d / f"{t['id']}.yaml"
@@ -722,9 +769,13 @@ def main():
     p = sub.add_parser("install", help="validate + lint, then copy into place")
     p.add_argument("template")
     p.add_argument("--to", choices=["engagement", "pipeline"], required=True)
-    p.add_argument("--allow-state-changing", action="store_true")
     p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_install)
+
+    p = sub.add_parser("check-pipeline",
+                       help="CI: validate, lint and apply the pipeline install rules to a directory")
+    p.add_argument("dir", nargs="?", default=str(PIPELINE_TEMPLATES))
+    p.set_defaults(fn=cmd_check_pipeline)
 
     p = sub.add_parser("list", help="installed custom templates")
     p.set_defaults(fn=cmd_list)

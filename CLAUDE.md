@@ -252,6 +252,8 @@ response plus control responses) → test (live, scope-checked) → install.
 - `install --to pipeline` copies to `images/nuclei-runner/custom-templates/`. The image bakes
   that directory in at `/custom-templates`, and `entrypoint.sh` adds it to every scan when it
   contains any `.yaml`. Don't hand-edit that directory: install checks that the template is
-  verified, read-only and has no credentials. Rebuild the image after installing.
+  verified, read-only and has no credentials, and CI (`nuclei_tool.py check-pipeline` in
+  `build-web-tools.yml`) applies the same rules before the image is built. Rebuild the image
+  after installing.
 
 See `.claude/skills/nuclei-templates/SKILL.md`.
