@@ -184,6 +184,22 @@ The coordinator embeds a web UI from `services/web-coordinator/cmd/server/ui/`. 
 
 Non-HTML files under `ui/` (JS snippets, images) are still served by `http.FileServer` via the `default:` branch of the same switch. There is no separate static file route.
 
+## Releases and deploys
+
+- CI tags every image `<UTC build time>-<short sha>` (e.g. `20261122171455-fd0f6a8`), plus
+  `:<full sha>` and `:latest`. Flux image automation (`apps/web-sec-tools/image-automation.yaml`
+  in homelab-gitops) picks the newest tag for each of the five images and commits it to the
+  deployments there. A push to `main` therefore deploys itself, usually within about 15 minutes. To
+  deploy sooner: `flux reconcile image repository <name> -n web-sec-tools`, then
+  `flux reconcile image update web-sec-tools -n web-sec-tools`.
+- The scanner images reach the cluster through the coordinator's `CRAWLER_IMAGE` / `ZAP_IMAGE` /
+  `NUCLEI_IMAGE` env vars, so a new scanner build restarts the coordinator.
+- Base images and tools are pinned (`tag@sha256:...`, `swag@v1.16.4`, Go from `go.mod`).
+  Dependabot (`.github/dependabot.yml`) opens PRs to bump them. `build-web-tools.yml` also
+  rebuilds weekly (Mondays 06:17 UTC), which refreshes the community Nuclei templates cloned into
+  nuclei-runner. Each scan logs which templates commit it ran.
+- Flux commits to homelab-gitops `main` as `fluxcdbot`, so pull before pushing there.
+
 ## GitOps
 
 Kubernetes manifests and Flux Kustomizations are managed in a separate repo:

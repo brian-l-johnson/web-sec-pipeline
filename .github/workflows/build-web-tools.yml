@@ -12,6 +12,10 @@ on:
     paths:
       - "images/nuclei-runner/**"
       - ".claude/skills/nuclei-templates/**"
+  # Weekly rebuild: refreshes the community Nuclei templates cloned into
+  # nuclei-runner and picks up OS package fixes on the pinned base images.
+  schedule:
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 
 jobs:
@@ -80,6 +84,13 @@ jobs:
           pip install pytest
           python -m pytest tests/ -v
 
+      # <UTC build time>-<short sha>: sortable, so Flux's ImagePolicy
+      # (homelab-gitops apps/web-sec-tools/image-automation.yaml) picks the
+      # newest build, including scheduled rebuilds of an unchanged commit.
+      - name: Compute image tag
+        id: tag
+        run: echo "tag=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Log in to ghcr.io
         uses: docker/login-action@v3
         with:
@@ -97,5 +108,6 @@ jobs:
           file: images/${{ matrix.tool }}/Dockerfile
           push: true
           tags: |
+            ghcr.io/brian-l-johnson/${{ matrix.tool }}:${{ steps.tag.outputs.tag }}
             ghcr.io/brian-l-johnson/${{ matrix.tool }}:${{ github.sha }}
             ghcr.io/brian-l-johnson/${{ matrix.tool }}:latest

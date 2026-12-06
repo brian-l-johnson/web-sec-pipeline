@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy
+FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy@sha256:70c06141ac9041eedef4a68387ea978ceb090c37bd5b66583353b7fe17b9f3d7
 
 WORKDIR /app
 
@@ -14,7 +14,7 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends python3-venv
 RUN pip3 install --no-cache-dir playwright==1.49.0
 
 RUN python3 -m venv /opt/mitm-venv \
- && /opt/mitm-venv/bin/pip install --no-cache-dir "mitmproxy>=10.4,<12" \
+ && /opt/mitm-venv/bin/pip install --no-cache-dir "mitmproxy==11.0.2" \
  && ln -sf /opt/mitm-venv/bin/mitmdump /usr/local/bin/mitmdump
 
 # Smoke-test: fail the build immediately if playwright can't be imported.

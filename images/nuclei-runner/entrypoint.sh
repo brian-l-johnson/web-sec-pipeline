@@ -39,6 +39,7 @@ echo "[nuclei-runner] OUTPUT_DIR=${OUTPUT_DIR}"
 echo "[nuclei-runner] SCAN_PROFILE=${SCAN_PROFILE}"
 echo "[nuclei-runner] CRAWL_DIR=${CRAWL_DIR:-<none>}"
 echo "[nuclei-runner] nuclei version: $(nuclei -version 2>&1 | head -1)"
+echo "[nuclei-runner] community templates: $(cat "${HOME}/nuclei-templates/.build-commit" 2>/dev/null || echo unknown)"
 
 if [ ! -d "${TEMPLATES}" ] || [ -z "$(ls -A "${TEMPLATES}" 2>/dev/null)" ]; then
     echo "[nuclei-runner] ERROR: templates not found at '${TEMPLATES}'" >&2

@@ -1,0 +1,35 @@
+# Image bases and tools are pinned (tag@digest); Dependabot proposes upgrades
+# as pull requests so they stay current without floating tags.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /images/web-crawler
+      - /images/zap-runner
+      - /images/zap-proxy
+      - /images/nuclei-runner
+      - /services/web-coordinator
+      - /services/web-ingestion
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directories:
+      - /services/web-coordinator
+      - /services/web-ingestion
+    schedule:
+      interval: monthly
+    groups:
+      go-deps:
+        update-types: [minor, patch]

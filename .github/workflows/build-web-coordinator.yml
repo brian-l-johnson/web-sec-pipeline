@@ -36,11 +36,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: services/web-coordinator/go.mod
           cache-dependency-path: services/web-coordinator/go.sum
 
       - name: Install swag
-        run: go install github.com/swaggo/swag/cmd/swag@latest
+        # Same version the committed docs/ were generated with.
+        run: go install github.com/swaggo/swag/cmd/swag@v1.16.4
 
       - name: Generate swagger docs
         working-directory: services/web-coordinator
@@ -51,6 +52,13 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/websec?sslmode=disable
         run: go test ./...
+
+      # <UTC build time>-<short sha>: sortable, so Flux's ImagePolicy
+      # (homelab-gitops apps/web-sec-tools/image-automation.yaml) picks the
+      # newest build, including scheduled rebuilds of an unchanged commit.
+      - name: Compute image tag
+        id: tag
+        run: echo "tag=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
         uses: docker/login-action@v3
@@ -69,5 +77,6 @@ jobs:
           file: services/web-coordinator/Dockerfile
           push: true
           tags: |
+            ghcr.io/brian-l-johnson/web-coordinator:${{ steps.tag.outputs.tag }}
             ghcr.io/brian-l-johnson/web-coordinator:${{ github.sha }}
             ghcr.io/brian-l-johnson/web-coordinator:latest
