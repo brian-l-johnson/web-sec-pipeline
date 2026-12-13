@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy@sha256:70c06141ac9041eedef4a68387ea978ceb090c37bd5b66583353b7fe17b9f3d7
+FROM mcr.microsoft.com/playwright/python:v1.66.0-jammy@sha256:64f866e03363141f11cb346d1e09fa27e510412d6bed17d6e2be77c555f67edb
 
 WORKDIR /app
 
